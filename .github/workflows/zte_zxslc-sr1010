@@ -18,7 +18,8 @@ on:
         description: '插件包名（逗号分隔）'
         type: string
         required: false
-        default: 'luci-app-zte-iptv,luci-app-prism,luci-app-fwupdate,luci-theme-argon,miniupnpd-nftables,luci-app-upnp,luci-i18n-upnp-zh-cn,luci-app-uhttpd,luci-i18n-uhttpd-zh-cn,luci-app-mwan3,luci-i18n-mwan3-zh-cn,mwan3'
+        # 加入了 dnsmasq-full
+        default: 'luci-app-zte-iptv,luci-app-prism,luci-app-fwupdate,luci-theme-argon,miniupnpd-nftables,luci-app-upnp,luci-i18n-upnp-zh-cn,luci-app-uhttpd,luci-i18n-uhttpd-zh-cn,luci-app-mwan3,mwan3,wget-ssl,dnsmasq-full'
       initramfs:
         description: '生成 initramfs（救砖用）'
         type: boolean
@@ -113,6 +114,9 @@ jobs:
           
           # 强制加入 nf-conntrack-netlink 内核模块
           echo "CONFIG_PACKAGE_kmod-nf-conntrack-netlink=y" >> .config
+          
+          # 确保 dnsmasq-full 替换默认的 dnsmasq
+          echo "# CONFIG_PACKAGE_dnsmasq is not set" >> .config
 
           # 3. 注入自定义配置文件 (SQM / UPnP / uHTTPd / Argon)
           echo "== 开始注入系统默认配置文件 =="
@@ -234,7 +238,7 @@ EOF
             自动化编译生成的 ZWRT 固件
             机型: ${{ inputs.device }}
             插件: ${{ inputs.plugins }}
-            默认配置: 包含 nftables 版 mwan3 / kmod-nf-conntrack-netlink / UPnP 防流氓限速 / uHTTPd 界面 / Argon 主题。
+            默认配置: 包含 dnsmasq-full / wget-ssl / nftables 版 mwan3 / kmod-nf-conntrack-netlink / UPnP 防流氓限速 / uHTTPd 界面 / Argon 主题。
           files: |
             firmware/*sysupgrade*
             firmware/*initramfs*
