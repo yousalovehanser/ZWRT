@@ -1,0 +1,183 @@
+name: 云编译 ZWRT 固件并发布
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: '机型'
+        type: choice
+        required: true
+        default: 'zte_zxslc-sr1010'
+        options:
+          - 'zte_zxslc-sr1010'
+          - 'zte_zxslc-sr1010-max'
+          - 'star_sg350h'
+          - 'zte_f7005mv3'
+          - 'zte_g7615'
+      plugins:
+        description: '插件包名（逗号分隔）'
+        type: string
+        required: false
+        default: 'luci-app-zte-iptv,luci-app-prism,luci-app-fwupdate'
+      initramfs:
+        description: '生成 initramfs（救砖用）'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write # 【关键权限】允许工作流自动发布 Release
+
+env:
+  REPO_URL: https://github.com/yousalovehanser/ZWRT.git  # 替换为你自己的仓库
+  REPO_BRANCH: master
+  TZ: Asia/Shanghai
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      DEVICE: ${{ inputs.device }}
+      PLUGINS: ${{ inputs.plugins }}
+      INITRAMFS: ${{ inputs.initramfs }}
+
+    steps:
+      - name: 释放磁盘空间
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/share/boost /usr/share/swift /opt/ghc || true
+          sudo docker image prune --all --force || true
+          sudo apt-get clean
+          df -h /
+
+      - name: 安装编译依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            autoconf automake autopoint bash bison build-essential bzip2 ccache \
+            clang cmake cpio curl device-tree-compiler flex gawk gettext git gperf \
+            haveged help2man intltool libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev \
+            libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev \
+            libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano \
+            ninja-build p7zip-full patch pkgconf python3 python3-pip python3-ply \
+            python3-setuptools python3-docutils python3-pyelftools qemu-utils re2c \
+            rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip \
+            vim wget xmlto xxd zlib1g-dev zstd
+
+      - name: 克隆 ZWRT 源码
+        run: |
+          git clone --depth 1 --branch "$REPO_BRANCH" "$REPO_URL" zwrt
+          cd zwrt
+          echo "源码提交：$(git log -1 --pretty='%h %s')"
+
+      - name: 更新并安装 feeds
+        working-directory: zwrt
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: 生成配置并注入 SQM
+        working-directory: zwrt
+        run: |
+          set -euo pipefail
+          if [ "${INITRAMFS}" = "true" ]; then INIT_Y=y; else INIT_Y=n; fi
+
+          {
+            echo "CONFIG_TARGET_zte=y"
+            echo "CONFIG_TARGET_zte_zx279133=y"
+            echo "CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y"
+            echo "CONFIG_TARGET_ROOTFS_INITRAMFS=${INIT_Y}"
+          } > .config
+
+          IFS=',' read -r -a PKGS <<< "${PLUGINS:-}"
+          for p in "${PKGS[@]}"; do
+            p="$(echo "$p" | tr -d '[:space:]')"
+            [ -z "$p" ] && continue
+            echo "CONFIG_PACKAGE_${p}=y" >> .config
+          done
+
+          echo "== 注入自定义 NPU SQM 配置 =="
+          SQM_CONF_DIR="package/zte/sqm-npu-policy/files"
+          mkdir -p "$SQM_CONF_DIR/etc/config"
+          mkdir -p "$SQM_CONF_DIR/etc/sqm-npu"
+          
+          cat > "$SQM_CONF_DIR/etc/config/sqm-npu" << 'EOF'
+config wan 'wan'
+	option enabled '1'
+	option upload '95000'
+	option download '0'
+	option profile 'smart'
+	option sensitivity 'medium'
+	option obs_pkts '32'
+	option udp_game_max_pps '450'
+	option ack_demote_ratio '20'
+	option ds_bt_mode 'auto'
+	option ds_bt_percent '65'
+	option ds_bulk_percent '85'
+	option elephant_mb '16'
+	option port_ttl '600'
+	option p2p_ttl '180'
+	option trust_dscp '1'
+	option q0_cap_percent '25'
+	option wan_weights '262143 131072 65536 16384 16384 8192 3072 1536'
+	option strict_q0 '1'
+	option enable_oaf_sigs '0'
+
+config rule
+	option name 'LOL_Game'
+	option family 'ipv4'
+	option proto 'any'
+	option src_ip '192.168.2.144'
+	option target 'q0'
+	option dst_port '21019,5223,5000-5500'
+EOF
+          
+          echo "# Custom OAF Rules Disabled" > "$SQM_CONF_DIR/etc/sqm-npu/custom_oaf.cfg"
+
+          make defconfig
+
+      - name: 预下载源码包
+        working-directory: zwrt
+        run: |
+          make -j"$(nproc)" download 2>&1 | tee download.log
+
+      - name: 编译固件
+        working-directory: zwrt
+        run: |
+          make -j"$(nproc)" 2>&1 | tee build.log
+
+      - name: 整理固件产物
+        if: success()
+        working-directory: zwrt
+        run: |
+          OUT="$GITHUB_WORKSPACE/firmware"
+          mkdir -p "$OUT"
+          cp -v bin/targets/zte/zx279133/*sysupgrade*  "$OUT/" 2>/dev/null || true
+          cp -v bin/targets/zte/zx279133/*initramfs*   "$OUT/" 2>/dev/null || true
+          cp -v bin/targets/zte/zx279133/sha256sums*   "$OUT/" 2>/dev/null || true
+          cp -v .config "$OUT/config-${DEVICE}.txt"
+
+      - name: 自动发布到 Release
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: ZWRT-${{ inputs.device }}-${{ github.run_number }}
+          body: |
+            自动化编译生成的 ZWRT 固件
+            机型: ${{ inputs.device }}
+            插件: ${{ inputs.plugins }}
+            自带优化: 强制 LOL 游戏端口 Q0 绝对优先，默认关闭 OAF 引擎。
+          files: |
+            firmware/*sysupgrade*
+            firmware/*initramfs*
+          draft: false
+          prerelease: false
+
+      - name: 同时上传到 Actions Artifacts 备份
+        uses: actions/upload-artifact@v5
+        if: success()
+        with:
+          name: ZWRT-${{ inputs.device }}-${{ github.run_number }}
+          path: firmware/
+          retention-days: 15
