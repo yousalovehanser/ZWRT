@@ -92,7 +92,6 @@ jobs:
           set -euo pipefail
           if [ "${INITRAMFS}" = "true" ]; then INIT_Y=y; else INIT_Y=n; fi
 
-          # 1. 基础机型配置
           {
             echo "CONFIG_TARGET_zte=y"
             echo "CONFIG_TARGET_zte_zx279133=y"
@@ -100,7 +99,6 @@ jobs:
             echo "CONFIG_TARGET_ROOTFS_INITRAMFS=${INIT_Y}"
           } > .config
 
-          # 2. 追加插件
           IFS=',' read -r -a PKGS <<< "${PLUGINS:-}"
           for p in "${PKGS[@]}"; do
             p="$(echo "$p" | tr -d '[:space:]')"
@@ -111,7 +109,6 @@ jobs:
           echo "CONFIG_PACKAGE_kmod-nf-conntrack-netlink=y" >> .config
           echo "# CONFIG_PACKAGE_dnsmasq is not set" >> .config
 
-          # 3. 编写外部配置脚本（彻底避开 YAML 缩进限制）
           cat > /tmp/inject_configs.sh << 'SCRIPT_EOF'
 #!/bin/bash
 set -e
