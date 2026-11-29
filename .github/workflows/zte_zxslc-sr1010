@@ -18,17 +18,17 @@ on:
         description: '插件包名（逗号分隔）'
         type: string
         required: false
-        default: 'luci-app-zte-iptv,luci-app-prism,luci-app-fwupdate'
+        default: 'luci-app-zte-iptv,luci-app-prism,luci-app-fwupdate,luci-theme-argon,miniupnpd-nftables,luci-app-upnp,luci-i18n-upnp-zh-cn,luci-app-uhttpd,luci-i18n-uhttpd-zh-cn,luci-app-mwan3,luci-i18n-mwan3-zh-cn,mwan3'
       initramfs:
         description: '生成 initramfs（救砖用）'
         type: boolean
         default: true
 
 permissions:
-  contents: write # 【关键权限】允许工作流自动发布 Release
+  contents: write # 允许工作流自动发布 Release
 
 env:
-  REPO_URL: https://github.com/yousalovehanser/ZWRT.git  # 替换为你自己的仓库
+  REPO_URL: https://github.com/yousalovehanser/ZWRT.git
   REPO_BRANCH: master
   TZ: Asia/Shanghai
 
@@ -75,13 +75,27 @@ jobs:
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+          
+          # ====================================================
+          # 手动拉取第三方 nftables 版 mwan3
+          # ====================================================
+          echo "== 拉取第三方 mwan3 (nftables port) =="
+          git clone https://github.com/dl12345/mwan3.git package/mwan3-custom
+          
+          if [ -d "package/mwan3-custom" ]; then
+            echo "mwan3 拉取成功"
+          else
+            echo "::error::mwan3 拉取失败"
+            exit 1
+          fi
 
-      - name: 生成配置并注入 SQM
+      - name: 生成配置并注入 SQM / UPnP / uHTTPd / 主题
         working-directory: zwrt
         run: |
           set -euo pipefail
           if [ "${INITRAMFS}" = "true" ]; then INIT_Y=y; else INIT_Y=n; fi
 
+          # 1. 基础机型配置
           {
             echo "CONFIG_TARGET_zte=y"
             echo "CONFIG_TARGET_zte_zx279133=y"
@@ -89,18 +103,24 @@ jobs:
             echo "CONFIG_TARGET_ROOTFS_INITRAMFS=${INIT_Y}"
           } > .config
 
+          # 2. 追加插件
           IFS=',' read -r -a PKGS <<< "${PLUGINS:-}"
           for p in "${PKGS[@]}"; do
             p="$(echo "$p" | tr -d '[:space:]')"
             [ -z "$p" ] && continue
             echo "CONFIG_PACKAGE_${p}=y" >> .config
           done
+          
+          # 强制加入 nf-conntrack-netlink 内核模块
+          echo "CONFIG_PACKAGE_kmod-nf-conntrack-netlink=y" >> .config
 
-          echo "== 注入自定义 NPU SQM 配置 =="
+          # 3. 注入自定义配置文件 (SQM / UPnP / uHTTPd / Argon)
+          echo "== 开始注入系统默认配置文件 =="
+          
+          # ---------- SQM ----------
           SQM_CONF_DIR="package/zte/sqm-npu-policy/files"
           mkdir -p "$SQM_CONF_DIR/etc/config"
           mkdir -p "$SQM_CONF_DIR/etc/sqm-npu"
-          
           cat > "$SQM_CONF_DIR/etc/config/sqm-npu" << 'EOF'
 config wan 'wan'
 	option enabled '1'
@@ -122,17 +142,64 @@ config wan 'wan'
 	option wan_weights '262143 131072 65536 16384 16384 8192 3072 1536'
 	option strict_q0 '1'
 	option enable_oaf_sigs '0'
-
-config rule
-	option name 'LOL_Game'
-	option family 'ipv4'
-	option proto 'any'
-	option src_ip '192.168.2.144'
-	option target 'q0'
-	option dst_port '21019,5223,5000-5500'
 EOF
-          
           echo "# Custom OAF Rules Disabled" > "$SQM_CONF_DIR/etc/sqm-npu/custom_oaf.cfg"
+          
+          # ---------- UPnP ----------
+          mkdir -p "package/network/services/miniupnpd/files"
+          cat > "package/network/services/miniupnpd/files/upnpd.config" << 'EOF'
+config upnpd 'config'
+	option enabled '1'
+	option enable_natpmp '1'
+	option enable_upnp '1'
+	option secure_mode '1'
+	option log_output '0'
+	option download '768000'
+	option upload '6000'
+	option internal_iface 'lan'
+	option external_iface 'wan'
+	option port '5000'
+	option upnp_lease_file '/var/run/miniupnpd.leases'
+	option igdv1 '1'
+EOF
+
+          # ---------- uHTTPd ----------
+          mkdir -p "package/network/services/uhttpd/files"
+          cat > "package/network/services/uhttpd/files/uhttpd.config" << 'EOF'
+config uhttpd 'main'
+	list listen_http '0.0.0.0:80'
+	list listen_http '[::]:80'
+	list listen_https '0.0.0.0:443'
+	list listen_https '[::]:443'
+	option redirect_https '0'
+	option home '/www'
+	option rfc1918_filter '1'
+	option max_requests '3'
+	option max_connections '100'
+	option cert '/etc/uhttpd.crt'
+	option key '/etc/uhttpd.key'
+	option cgi_prefix '/cgi-bin'
+	list lua_prefix '/cgi-bin/luci=/usr/lib/lua/luci/sgi/uhttpd.lua'
+	option script_timeout '60'
+	option network_timeout '30'
+	option http_keepalive '20'
+	option tcp_keepalive '1'
+	option ubus_prefix '/ubus'
+	option index_page 'cgi-bin/luci'
+	option no_dirlists '1'
+EOF
+
+          # ---------- Argon 主题 ----------
+          mkdir -p "package/luci-theme-argon/luci-app-argon-config/root/etc/uci-defaults"
+          cat > "package/luci-theme-argon/luci-app-argon-config/root/etc/uci-defaults/99_argon_default" << 'EOF'
+#!/bin/sh
+uci set luci.main.mediaurlbase='/luci-static/argon'
+uci commit luci
+exit 0
+EOF
+          chmod +x "package/luci-theme-argon/luci-app-argon-config/root/etc/uci-defaults/99_argon_default"
+
+          echo "== 配置文件注入完成 =="
 
           make defconfig
 
@@ -167,7 +234,7 @@ EOF
             自动化编译生成的 ZWRT 固件
             机型: ${{ inputs.device }}
             插件: ${{ inputs.plugins }}
-            自带优化: 强制 LOL 游戏端口 Q0 绝对优先，默认关闭 OAF 引擎。
+            默认配置: 包含 nftables 版 mwan3 / kmod-nf-conntrack-netlink / UPnP 防流氓限速 / uHTTPd 界面 / Argon 主题。
           files: |
             firmware/*sysupgrade*
             firmware/*initramfs*
