@@ -109,84 +109,85 @@ jobs:
           echo "CONFIG_PACKAGE_kmod-nf-conntrack-netlink=y" >> .config
           echo "# CONFIG_PACKAGE_dnsmasq is not set" >> .config
 
+          echo "== 注入 SQM 配置 =="
           SQM_CONF_DIR="package/zte/sqm-npu-policy/files"
           mkdir -p "$SQM_CONF_DIR/etc/config"
           mkdir -p "$SQM_CONF_DIR/etc/sqm-npu"
           
-          cat > "$SQM_CONF_DIR/etc/config/sqm-npu" << 'EOF'
-config wan 'wan'
-	option enabled '1'
-	option upload '95000'
-	option download '0'
-	option profile 'smart'
-	option sensitivity 'medium'
-	option obs_pkts '32'
-	option udp_game_max_pps '450'
-	option ack_demote_ratio '20'
-	option ds_bt_mode 'auto'
-	option ds_bt_percent '65'
-	option ds_bulk_percent '85'
-	option elephant_mb '16'
-	option port_ttl '600'
-	option p2p_ttl '180'
-	option trust_dscp '1'
-	option q0_cap_percent '25'
-	option wan_weights '262143 131072 65536 16384 16384 8192 3072 1536'
-	option strict_q0 '1'
-	option enable_oaf_sigs '0'
-EOF
+          SQM_FILE="$SQM_CONF_DIR/etc/config/sqm-npu"
+          echo "config wan 'wan'" > "$SQM_FILE"
+          echo "	option enabled '1'" >> "$SQM_FILE"
+          echo "	option upload '95000'" >> "$SQM_FILE"
+          echo "	option download '0'" >> "$SQM_FILE"
+          echo "	option profile 'smart'" >> "$SQM_FILE"
+          echo "	option sensitivity 'medium'" >> "$SQM_FILE"
+          echo "	option obs_pkts '32'" >> "$SQM_FILE"
+          echo "	option udp_game_max_pps '450'" >> "$SQM_FILE"
+          echo "	option ack_demote_ratio '20'" >> "$SQM_FILE"
+          echo "	option ds_bt_mode 'auto'" >> "$SQM_FILE"
+          echo "	option ds_bt_percent '65'" >> "$SQM_FILE"
+          echo "	option ds_bulk_percent '85'" >> "$SQM_FILE"
+          echo "	option elephant_mb '16'" >> "$SQM_FILE"
+          echo "	option port_ttl '600'" >> "$SQM_FILE"
+          echo "	option p2p_ttl '180'" >> "$SQM_FILE"
+          echo "	option trust_dscp '1'" >> "$SQM_FILE"
+          echo "	option q0_cap_percent '25'" >> "$SQM_FILE"
+          echo "	option wan_weights '262143 131072 65536 16384 16384 8192 3072 1536'" >> "$SQM_FILE"
+          echo "	option strict_q0 '1'" >> "$SQM_FILE"
+          echo "	option enable_oaf_sigs '0'" >> "$SQM_FILE"
+          
           echo "# Custom OAF Rules Disabled" > "$SQM_CONF_DIR/etc/sqm-npu/custom_oaf.cfg"
           
+          echo "== 注入 UPnP 配置 =="
           mkdir -p "package/network/services/miniupnpd/files"
-          cat > "package/network/services/miniupnpd/files/upnpd.config" << 'EOF'
-config upnpd 'config'
-	option enabled '1'
-	option enable_natpmp '1'
-	option enable_upnp '1'
-	option secure_mode '1'
-	option log_output '0'
-	option download '768000'
-	option upload '6000'
-	option internal_iface 'lan'
-	option external_iface 'wan'
-	option port '5000'
-	option upnp_lease_file '/var/run/miniupnpd.leases'
-	option igdv1 '1'
-EOF
+          UPNP_FILE="package/network/services/miniupnpd/files/upnpd.config"
+          echo "config upnpd 'config'" > "$UPNP_FILE"
+          echo "	option enabled '1'" >> "$UPNP_FILE"
+          echo "	option enable_natpmp '1'" >> "$UPNP_FILE"
+          echo "	option enable_upnp '1'" >> "$UPNP_FILE"
+          echo "	option secure_mode '1'" >> "$UPNP_FILE"
+          echo "	option log_output '0'" >> "$UPNP_FILE"
+          echo "	option download '768000'" >> "$UPNP_FILE"
+          echo "	option upload '6000'" >> "$UPNP_FILE"
+          echo "	option internal_iface 'lan'" >> "$UPNP_FILE"
+          echo "	option external_iface 'wan'" >> "$UPNP_FILE"
+          echo "	option port '5000'" >> "$UPNP_FILE"
+          echo "	option upnp_lease_file '/var/run/miniupnpd.leases'" >> "$UPNP_FILE"
+          echo "	option igdv1 '1'" >> "$UPNP_FILE"
 
+          echo "== 注入 uHTTPd 配置 =="
           mkdir -p "package/network/services/uhttpd/files"
-          cat > "package/network/services/uhttpd/files/uhttpd.config" << 'EOF'
-config uhttpd 'main'
-	list listen_http '0.0.0.0:80'
-	list listen_http '[::]:80'
-	list listen_https '0.0.0.0:443'
-	list listen_https '[::]:443'
-	option redirect_https '0'
-	option home '/www'
-	option rfc1918_filter '1'
-	option max_requests '3'
-	option max_connections '100'
-	option cert '/etc/uhttpd.crt'
-	option key '/etc/uhttpd.key'
-	option cgi_prefix '/cgi-bin'
-	list lua_prefix '/cgi-bin/luci=/usr/lib/lua/luci/sgi/uhttpd.lua'
-	option script_timeout '60'
-	option network_timeout '30'
-	option http_keepalive '20'
-	option tcp_keepalive '1'
-	option ubus_prefix '/ubus'
-	option index_page 'cgi-bin/luci'
-	option no_dirlists '1'
-EOF
+          HTTPD_FILE="package/network/services/uhttpd/files/uhttpd.config"
+          echo "config uhttpd 'main'" > "$HTTPD_FILE"
+          echo "	list listen_http '0.0.0.0:80'" >> "$HTTPD_FILE"
+          echo "	list listen_http '[::]:80'" >> "$HTTPD_FILE"
+          echo "	list listen_https '0.0.0.0:443'" >> "$HTTPD_FILE"
+          echo "	list listen_https '[::]:443'" >> "$HTTPD_FILE"
+          echo "	option redirect_https '0'" >> "$HTTPD_FILE"
+          echo "	option home '/www'" >> "$HTTPD_FILE"
+          echo "	option rfc1918_filter '1'" >> "$HTTPD_FILE"
+          echo "	option max_requests '3'" >> "$HTTPD_FILE"
+          echo "	option max_connections '100'" >> "$HTTPD_FILE"
+          echo "	option cert '/etc/uhttpd.crt'" >> "$HTTPD_FILE"
+          echo "	option key '/etc/uhttpd.key'" >> "$HTTPD_FILE"
+          echo "	option cgi_prefix '/cgi-bin'" >> "$HTTPD_FILE"
+          echo "	list lua_prefix '/cgi-bin/luci=/usr/lib/lua/luci/sgi/uhttpd.lua'" >> "$HTTPD_FILE"
+          echo "	option script_timeout '60'" >> "$HTTPD_FILE"
+          echo "	option network_timeout '30'" >> "$HTTPD_FILE"
+          echo "	option http_keepalive '20'" >> "$HTTPD_FILE"
+          echo "	option tcp_keepalive '1'" >> "$HTTPD_FILE"
+          echo "	option ubus_prefix '/ubus'" >> "$HTTPD_FILE"
+          echo "	option index_page 'cgi-bin/luci'" >> "$HTTPD_FILE"
+          echo "	option no_dirlists '1'" >> "$HTTPD_FILE"
 
+          echo "== 注入 Argon 主题 =="
           mkdir -p "package/luci-theme-argon/luci-app-argon-config/root/etc/uci-defaults"
-          cat > "package/luci-theme-argon/luci-app-argon-config/root/etc/uci-defaults/99_argon_default" << 'EOF'
-#!/bin/sh
-uci set luci.main.mediaurlbase='/luci-static/argon'
-uci commit luci
-exit 0
-EOF
-          chmod +x "package/luci-theme-argon/luci-app-argon-config/root/etc/uci-defaults/99_argon_default"
+          ARGON_FILE="package/luci-theme-argon/luci-app-argon-config/root/etc/uci-defaults/99_argon_default"
+          echo "#!/bin/sh" > "$ARGON_FILE"
+          echo "uci set luci.main.mediaurlbase='/luci-static/argon'" >> "$ARGON_FILE"
+          echo "uci commit luci" >> "$ARGON_FILE"
+          echo "exit 0" >> "$ARGON_FILE"
+          chmod +x "$ARGON_FILE"
 
           make defconfig
 
