@@ -1,10 +1,14 @@
-name: 云编译 ZWRT 固件并发布
+# =============================================================================
+# ZWRT 云编译（ImmortalWrt / ZTE ZX279133 · ZX279132）
+# =============================================================================
+
+name: 云编译 ZWRT 固件
 
 on:
   workflow_dispatch:
     inputs:
       device:
-        description: '机型'
+        description: '机型（Target Profile）'
         type: choice
         required: true
         default: 'zte_zxslc-sr1010'
@@ -15,25 +19,30 @@ on:
           - 'zte_f7005mv3'
           - 'zte_g7615'
       plugins:
-        description: '插件包名（逗号分隔）'
+        description: '插件包名（英文逗号分隔，留空=只用机型默认包）'
         type: string
         required: false
         default: 'luci-app-zte-iptv,luci-app-prism,luci-app-fwupdate,luci-theme-argon,miniupnpd-nftables,luci-app-upnp,luci-i18n-upnp-zh-cn,luci-app-uhttpd,luci-i18n-uhttpd-zh-cn,luci-app-mwan3,mwan3,wget-ssl,dnsmasq-full'
       initramfs:
-        description: '生成 initramfs'
+        description: '同时生成 initramfs（ramdisk 救砖 / 临时启动固件）'
         type: boolean
         default: true
 
 permissions:
   contents: write
 
+concurrency:
+  group: zwrt-build-${{ github.ref }}-${{ inputs.device }}
+  cancel-in-progress: false
+
 env:
-  REPO_URL: https://github.com/yousalovehanser/ZWRT.git
+  REPO_URL: https://github.com/walter935581890/ZWRT.git
   REPO_BRANCH: master
   TZ: Asia/Shanghai
 
 jobs:
   build:
+    name: ${{ inputs.device }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env:
@@ -53,8 +62,7 @@ jobs:
       - name: 安装编译依赖
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            autoconf automake autopoint bash bison build-essential bzip2 ccache \
+          PKGS="autoconf automake autopoint bash bison build-essential bzip2 ccache \
             clang cmake cpio curl device-tree-compiler flex gawk gettext git gperf \
             haveged help2man intltool libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev \
             libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev \
@@ -62,7 +70,12 @@ jobs:
             ninja-build p7zip-full patch pkgconf python3 python3-pip python3-ply \
             python3-setuptools python3-docutils python3-pyelftools qemu-utils re2c \
             rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip \
-            vim wget xmlto xxd zlib1g-dev zstd
+            vim wget xmlto xxd zlib1g-dev zstd"
+          for p in $PKGS; do
+            sudo apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 \
+              || echo "跳过不可用依赖: $p"
+          done
+          gcc --version | head -1
 
       - name: 克隆 ZWRT 源码
         run: |
@@ -86,12 +99,19 @@ jobs:
             exit 1
           fi
 
-      - name: 执行独立脚本注入配置并生成 .config
+      - name: 生成 .config（机型 + 插件 + 配置文件注入）
         working-directory: zwrt
         run: |
           set -euo pipefail
+
+          case "$DEVICE" in
+            zte_zxslc-sr1010|zte_zxslc-sr1010-max|star_sg350h|zte_f7005mv3|zte_g7615) ;;
+            *) echo "::error::未知机型: $DEVICE"; exit 1 ;;
+          esac
+
           if [ "${INITRAMFS}" = "true" ]; then INIT_Y=y; else INIT_Y=n; fi
 
+          # 1) 机型三件套
           {
             echo "CONFIG_TARGET_zte=y"
             echo "CONFIG_TARGET_zte_zx279133=y"
@@ -99,6 +119,7 @@ jobs:
             echo "CONFIG_TARGET_ROOTFS_INITRAMFS=${INIT_Y}"
           } > .config
 
+          # 2) 追加插件
           IFS=',' read -r -a PKGS <<< "${PLUGINS:-}"
           for p in "${PKGS[@]}"; do
             p="$(echo "$p" | tr -d '[:space:]')"
@@ -106,120 +127,161 @@ jobs:
             echo "CONFIG_PACKAGE_${p}=y" >> .config
           done
           
+          # 强制加入依赖和替换
           echo "CONFIG_PACKAGE_kmod-nf-conntrack-netlink=y" >> .config
           echo "# CONFIG_PACKAGE_dnsmasq is not set" >> .config
 
-          cat > /tmp/inject_configs.sh << 'SCRIPT_EOF'
-#!/bin/bash
-set -e
+          # 3) 最安全的注入方式（全 echo，绝对不报缩进错）
+          echo "== 注入 SQM 配置 =="
+          SQM_CONF_DIR="package/zte/sqm-npu-policy/files"
+          mkdir -p "$SQM_CONF_DIR/etc/config"
+          mkdir -p "$SQM_CONF_DIR/etc/sqm-npu"
+          
+          SQM_FILE="$SQM_CONF_DIR/etc/config/sqm-npu"
+          echo "config wan 'wan'" > "$SQM_FILE"
+          echo "	option enabled '1'" >> "$SQM_FILE"
+          echo "	option upload '95000'" >> "$SQM_FILE"
+          echo "	option download '0'" >> "$SQM_FILE"
+          echo "	option profile 'smart'" >> "$SQM_FILE"
+          echo "	option sensitivity 'medium'" >> "$SQM_FILE"
+          echo "	option obs_pkts '32'" >> "$SQM_FILE"
+          echo "	option udp_game_max_pps '450'" >> "$SQM_FILE"
+          echo "	option ack_demote_ratio '20'" >> "$SQM_FILE"
+          echo "	option ds_bt_mode 'auto'" >> "$SQM_FILE"
+          echo "	option ds_bt_percent '65'" >> "$SQM_FILE"
+          echo "	option ds_bulk_percent '85'" >> "$SQM_FILE"
+          echo "	option elephant_mb '16'" >> "$SQM_FILE"
+          echo "	option port_ttl '600'" >> "$SQM_FILE"
+          echo "	option p2p_ttl '180'" >> "$SQM_FILE"
+          echo "	option trust_dscp '1'" >> "$SQM_FILE"
+          echo "	option q0_cap_percent '25'" >> "$SQM_FILE"
+          echo "	option wan_weights '262143 131072 65536 16384 16384 8192 3072 1536'" >> "$SQM_FILE"
+          echo "	option strict_q0 '1'" >> "$SQM_FILE"
+          echo "	option enable_oaf_sigs '0'" >> "$SQM_FILE"
+          
+          echo "# Custom OAF Rules Disabled" > "$SQM_CONF_DIR/etc/sqm-npu/custom_oaf.cfg"
+          
+          echo "== 注入 UPnP 配置 =="
+          mkdir -p "package/network/services/miniupnpd/files"
+          UPNP_FILE="package/network/services/miniupnpd/files/upnpd.config"
+          echo "config upnpd 'config'" > "$UPNP_FILE"
+          echo "	option enabled '1'" >> "$UPNP_FILE"
+          echo "	option enable_natpmp '1'" >> "$UPNP_FILE"
+          echo "	option enable_upnp '1'" >> "$UPNP_FILE"
+          echo "	option secure_mode '1'" >> "$UPNP_FILE"
+          echo "	option log_output '0'" >> "$UPNP_FILE"
+          echo "	option download '768000'" >> "$UPNP_FILE"
+          echo "	option upload '6000'" >> "$UPNP_FILE"
+          echo "	option internal_iface 'lan'" >> "$UPNP_FILE"
+          echo "	option external_iface 'wan'" >> "$UPNP_FILE"
+          echo "	option port '5000'" >> "$UPNP_FILE"
+          echo "	option upnp_lease_file '/var/run/miniupnpd.leases'" >> "$UPNP_FILE"
+          echo "	option igdv1 '1'" >> "$UPNP_FILE"
 
-echo "== 注入 SQM 配置 =="
-SQM_CONF_DIR="package/zte/sqm-npu-policy/files"
-mkdir -p "$SQM_CONF_DIR/etc/config"
-mkdir -p "$SQM_CONF_DIR/etc/sqm-npu"
-cat > "$SQM_CONF_DIR/etc/config/sqm-npu" << 'EOF'
-config wan 'wan'
-	option enabled '1'
-	option upload '95000'
-	option download '0'
-	option profile 'smart'
-	option sensitivity 'medium'
-	option obs_pkts '32'
-	option udp_game_max_pps '450'
-	option ack_demote_ratio '20'
-	option ds_bt_mode 'auto'
-	option ds_bt_percent '65'
-	option ds_bulk_percent '85'
-	option elephant_mb '16'
-	option port_ttl '600'
-	option p2p_ttl '180'
-	option trust_dscp '1'
-	option q0_cap_percent '25'
-	option wan_weights '262143 131072 65536 16384 16384 8192 3072 1536'
-	option strict_q0 '1'
-	option enable_oaf_sigs '0'
-EOF
-echo "# Custom OAF Rules Disabled" > "$SQM_CONF_DIR/etc/sqm-npu/custom_oaf.cfg"
+          echo "== 注入 uHTTPd 配置 =="
+          mkdir -p "package/network/services/uhttpd/files"
+          HTTPD_FILE="package/network/services/uhttpd/files/uhttpd.config"
+          echo "config uhttpd 'main'" > "$HTTPD_FILE"
+          echo "	list listen_http '0.0.0.0:80'" >> "$HTTPD_FILE"
+          echo "	list listen_http '[::]:80'" >> "$HTTPD_FILE"
+          echo "	list listen_https '0.0.0.0:443'" >> "$HTTPD_FILE"
+          echo "	list listen_https '[::]:443'" >> "$HTTPD_FILE"
+          echo "	option redirect_https '0'" >> "$HTTPD_FILE"
+          echo "	option home '/www'" >> "$HTTPD_FILE"
+          echo "	option rfc1918_filter '1'" >> "$HTTPD_FILE"
+          echo "	option max_requests '3'" >> "$HTTPD_FILE"
+          echo "	option max_connections '100'" >> "$HTTPD_FILE"
+          echo "	option cert '/etc/uhttpd.crt'" >> "$HTTPD_FILE"
+          echo "	option key '/etc/uhttpd.key'" >> "$HTTPD_FILE"
+          echo "	option cgi_prefix '/cgi-bin'" >> "$HTTPD_FILE"
+          echo "	list lua_prefix '/cgi-bin/luci=/usr/lib/lua/luci/sgi/uhttpd.lua'" >> "$HTTPD_FILE"
+          echo "	option script_timeout '60'" >> "$HTTPD_FILE"
+          echo "	option network_timeout '30'" >> "$HTTPD_FILE"
+          echo "	option http_keepalive '20'" >> "$HTTPD_FILE"
+          echo "	option tcp_keepalive '1'" >> "$HTTPD_FILE"
+          echo "	option ubus_prefix '/ubus'" >> "$HTTPD_FILE"
+          echo "	option index_page 'cgi-bin/luci'" >> "$HTTPD_FILE"
+          echo "	option no_dirlists '1'" >> "$HTTPD_FILE"
 
-echo "== 注入 UPnP 配置 =="
-mkdir -p "package/network/services/miniupnpd/files"
-cat > "package/network/services/miniupnpd/files/upnpd.config" << 'EOF'
-config upnpd 'config'
-	option enabled '1'
-	option enable_natpmp '1'
-	option enable_upnp '1'
-	option secure_mode '1'
-	option log_output '0'
-	option download '768000'
-	option upload '6000'
-	option internal_iface 'lan'
-	option external_iface 'wan'
-	option port '5000'
-	option upnp_lease_file '/var/run/miniupnpd.leases'
-	option igdv1 '1'
-EOF
+          echo "== 注入 Argon 主题 =="
+          mkdir -p "package/luci-theme-argon/luci-app-argon-config/root/etc/uci-defaults"
+          ARGON_FILE="package/luci-theme-argon/luci-app-argon-config/root/etc/uci-defaults/99_argon_default"
+          echo "#!/bin/sh" > "$ARGON_FILE"
+          echo "uci set luci.main.mediaurlbase='/luci-static/argon'" >> "$ARGON_FILE"
+          echo "uci commit luci" >> "$ARGON_FILE"
+          echo "exit 0" >> "$ARGON_FILE"
+          chmod +x "$ARGON_FILE"
 
-echo "== 注入 uHTTPd 配置 =="
-mkdir -p "package/network/services/uhttpd/files"
-cat > "package/network/services/uhttpd/files/uhttpd.config" << 'EOF'
-config uhttpd 'main'
-	list listen_http '0.0.0.0:80'
-	list listen_http '[::]:80'
-	list listen_https '0.0.0.0:443'
-	list listen_https '[::]:443'
-	option redirect_https '0'
-	option home '/www'
-	option rfc1918_filter '1'
-	option max_requests '3'
-	option max_connections '100'
-	option cert '/etc/uhttpd.crt'
-	option key '/etc/uhttpd.key'
-	option cgi_prefix '/cgi-bin'
-	list lua_prefix '/cgi-bin/luci=/usr/lib/lua/luci/sgi/uhttpd.lua'
-	option script_timeout '60'
-	option network_timeout '30'
-	option http_keepalive '20'
-	option tcp_keepalive '1'
-	option ubus_prefix '/ubus'
-	option index_page 'cgi-bin/luci'
-	option no_dirlists '1'
-EOF
-
-echo "== 注入 Argon 主题 =="
-mkdir -p "package/luci-theme-argon/luci-app-argon-config/root/etc/uci-defaults"
-cat > "package/luci-theme-argon/luci-app-argon-config/root/etc/uci-defaults/99_argon_default" << 'EOF'
-#!/bin/sh
-uci set luci.main.mediaurlbase='/luci-static/argon'
-uci commit luci
-exit 0
-EOF
-chmod +x "package/luci-theme-argon/luci-app-argon-config/root/etc/uci-defaults/99_argon_default"
-SCRIPT_EOF
-
-          chmod +x /tmp/inject_configs.sh
-          /tmp/inject_configs.sh
           make defconfig
+
+          echo "== 生效的机型 =="
+          grep -E '^CONFIG_TARGET_zte_zx279133_DEVICE_[A-Za-z0-9_-]+=y' .config
+
+          echo "== 生效的包（截断展示）=="
+          grep -E '^CONFIG_PACKAGE_[A-Za-z0-9._-]+=y' .config \
+            | sed 's/^CONFIG_PACKAGE_//; s/=y$//' | sort | tr '\n' ' ' | cut -c1-1500
+          echo
+
+          MISSING=""
+          for p in "${PKGS[@]}"; do
+            p="$(echo "$p" | tr -d '[:space:]')"
+            [ -z "$p" ] && continue
+            grep -q "^CONFIG_PACKAGE_${p}=y" .config || MISSING="${MISSING} ${p}"
+          done
+          if [ -n "${MISSING}" ]; then
+            echo "::warning title=部分包未生效::包名不存在或依赖不满足，已被 defconfig 丢弃：${MISSING}"
+          fi
+
+          {
+            echo "## 编译配置"
+            echo ""
+            echo "| 项目 | 值 |"
+            echo "| --- | --- |"
+            echo "| 机型 | \`${DEVICE}\` |"
+            echo "| 插件 | \`${PLUGINS:-无}\` |"
+            echo "| initramfs | ${INITRAMFS} |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: 预下载源码包
         working-directory: zwrt
         run: |
-          make -j"$(nproc)" download 2>&1 | tee download.log
+          set -o pipefail
+          make -j"$(nproc)" download 2>&1 | tee download.log \
+            || make -j1 download 2>&1 | tee -a download.log
 
       - name: 编译固件
         working-directory: zwrt
         run: |
+          set -o pipefail
           make -j"$(nproc)" 2>&1 | tee build.log
 
-      - name: 整理固件产物
-        if: success()
+      - name: 抽取错误日志
+        if: failure()
         working-directory: zwrt
         run: |
+          {
+            echo ""
+            echo "### 编译失败，关键错误行（完整日志见 Artifacts 里的 -log）"
+            echo ""
+            echo '```'
+            grep -hEi 'error [0-9]+|error:|failed|Permission denied' build.log \
+              | tail -n 40 || echo "未匹配到错误行，请下载完整日志排查"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 整理固件产物
+        working-directory: zwrt
+        run: |
+          echo "== bin/targets/zte/zx279133 =="
+          ls -lh bin/targets/zte/zx279133/ || true
           OUT="$GITHUB_WORKSPACE/firmware"
           mkdir -p "$OUT"
           cp -v bin/targets/zte/zx279133/*sysupgrade*  "$OUT/" 2>/dev/null || true
           cp -v bin/targets/zte/zx279133/*initramfs*   "$OUT/" 2>/dev/null || true
           cp -v bin/targets/zte/zx279133/sha256sums*   "$OUT/" 2>/dev/null || true
           cp -v .config "$OUT/config-${DEVICE}.txt"
+          echo "== 待上传 =="
+          ls -lh "$OUT"
 
       - name: 自动发布到 Release
         if: success()
@@ -231,16 +293,28 @@ SCRIPT_EOF
             自动化编译生成的 ZWRT 固件
             机型: ${{ inputs.device }}
             插件: ${{ inputs.plugins }}
+            默认配置: 包含 dnsmasq-full / wget-ssl / nftables 版 mwan3 / UPnP 防流氓限速 / uHTTPd 界面 / Argon 主题。
           files: |
             firmware/*sysupgrade*
             firmware/*initramfs*
           draft: false
           prerelease: false
 
-      - name: 上传到 Actions Artifacts 备份
+      - name: 上传固件到 Actions Artifacts 备份
         uses: actions/upload-artifact@v5
         if: success()
         with:
           name: ZWRT-${{ inputs.device }}-${{ github.run_number }}
           path: firmware/
           retention-days: 15
+
+      - name: 上传编译日志
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: ZWRT-${{ inputs.device }}-${{ github.run_number }}-log
+          path: |
+            zwrt/download.log
+            zwrt/build.log
+          if-no-files-found: ignore
+          retention-days: 7
