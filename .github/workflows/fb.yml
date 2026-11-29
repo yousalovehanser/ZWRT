@@ -78,17 +78,20 @@ jobs:
           cd zwrt
           echo "源码提交：$(git log -1 --pretty='%h %s')"
 
-      - name: 更新并安装 feeds
+      - name: 更新并安装 feeds 及 mwan3
         working-directory: zwrt
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
           
-          echo "== 拉取第三方 mwan3 =="
+          echo "== 拉取第三方 mwan3 核心 (nftables port) =="
           git clone https://github.com/dl12345/mwan3.git package/mwan3-custom
           
-          if [ -d "package/mwan3-custom" ]; then
-            echo "mwan3 拉取成功"
+          echo "== 拉取第三方 mwan3 界面 =="
+          git clone https://github.com/dl12345/luci-app-mwan3.git package/luci-app-mwan3-custom
+          
+          if [ -d "package/mwan3-custom" ] && [ -d "package/luci-app-mwan3-custom" ]; then
+            echo "mwan3 核心及界面拉取成功"
           else
             echo "::error::mwan3 拉取失败"
             exit 1
