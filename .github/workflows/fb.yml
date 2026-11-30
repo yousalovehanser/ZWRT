@@ -65,21 +65,12 @@ jobs:
           git clone --depth 1 --branch "$REPO_BRANCH" "$REPO_URL" zwrt
           cd zwrt
           echo "源码提交：$(git log -1 --pretty='%h %s')"
-      - name: 更新 feeds + 拉取 shunt 核心 + luci-app-shunt
+      - name: 更新 feeds
         working-directory: zwrt
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
-          # shunt 源码仓库（官方 itdoginfo）【注释，不再拉取shunt】
-          # git clone https://github.com/itdoginfo/shunt.git package/shunt
-          # git clone https://github.com/itdoginfo/luci-app-shunt.git package/luci-app-shunt
-          # if [ -d "package/shunt" ] && [ -d "package/luci-app-shunt" ]; then
-          # echo "shunt + luci-app-shunt 拉取成功"
-          # else
-          # echo "::error::shunt 或者 luci-app-shunt 拉取失败"
-          # exit 1
-          # fi
-      - name: 生成配置与注入 + Shunt 默认主备配置
+      - name: 生成配置与注入
         working-directory: zwrt
         run: |
           set -euo pipefail
@@ -104,53 +95,92 @@ jobs:
             [ -z "$p" ] && continue
             echo "CONFIG_PACKAGE_${p}=y" >> .config
           done
-          # 强制编译 shunt + luci界面【注释，不再编译shunt】
-          # echo "CONFIG_PACKAGE_shunt=y" >> .config
-          # echo "CONFIG_PACKAGE_luci-app-shunt=y" >> .config
           echo "CONFIG_PACKAGE_kmod-nf-conntrack-netlink=y" >> .config
           echo "# CONFIG_PACKAGE_dnsmasq is not set" >> .config
-          # ========== SQM-NPU 默认配置 ==========
+
+          # SQM-NPU 配置
           SQM_CONF_DIR="package/zte/sqm-npu-policy/files"
-          mkdir -p "$SQM_CONF_DIR/etc/config"
-          mkdir -p "$SQM_CONF_DIR/etc/sqm-npu"
-          printf "config wan 'wan'\n\toption enabled '1'\n\toption upload '95000'\n\toption download '0'\n\toption profile 'smart'\n\toption sensitivity 'medium'\n\toption obs_pkts '32'\n\toption udp_game_max_pps '450'\n\toption ack_demote_ratio '20'\n\toption ds_bt_mode 'auto'\n\toption ds_bt_percent '65'\n\toption ds_bulk_percent '85'\n\toption elephant_mb '16'\n\toption port_ttl '600'\n\toption p2p_ttl '180'\n\toption trust_dscp '1'\n\toption q0_cap_percent '25'\n\toption wan_weights '262143 131072 65536 16384 16384 8192 3072 1536'\n\toption strict_q0 '1'\n\toption enable_oaf_sigs '0'\n" > "$SQM_CONF_DIR/etc/config/sqm-npu"
+          mkdir -p "$SQM_CONF_DIR/etc/config" "$SQM_CONF_DIR/etc/sqm-npu"
+          cat > "$SQM_CONF_DIR/etc/config/sqm-npu" <<'TEXT'
+config wan 'wan'
+option enabled '1'
+option upload '95000'
+option download '0'
+option profile 'smart'
+option sensitivity 'medium'
+option obs_pkts '32'
+option udp_game_max_pps '450'
+option ack_demote_ratio '20'
+option ds_bt_mode 'auto'
+option ds_bt_percent '65'
+option ds_bulk_percent '85'
+option elephant_mb '16'
+option port_ttl '600'
+option p2p_ttl '180'
+option trust_dscp '1'
+option q0_cap_percent '25'
+option wan_weights '262143 131072 65536 16384 16384 8192 3072 1536'
+option strict_q0 '1'
+option enable_oaf_sigs '0'
+TEXT
           echo "# Custom OAF Rules Disabled" > "$SQM_CONF_DIR/etc/sqm-npu/custom_oaf.cfg"
-          # ========== UPnP 默认配置 ==========
+
+          # UPnP
           UPNP_FILE="package/network/services/miniupnpd/files/upnpd.config"
           mkdir -p "package/network/services/miniupnpd/files"
-          printf "config upnpd 'config'\n\toption enabled '1'\n\toption enable_natpmp '1'\n\toption enable_upnp '1'\n\toption secure_mode '1'\n\toption log_output '0'\n\toption download '768000'\n\toption upload '6000'\n\toption internal_iface 'lan'\n\toption external_iface 'wan'\n\toption port '5000'\n\toption upnp_lease_file '/var/run/miniupnpd.leases'\n\toption igdv1 '1'\n" > "$UPNP_FILE"
-          # ========== uhttpd ==========
+          cat > "$UPNP_FILE" <<'TEXT'
+config upnpd 'config'
+option enabled '1'
+option enable_natpmp '1'
+option enable_upnp '1'
+option secure_mode '1'
+option log_output '0'
+option download '768000'
+option upload '6000'
+option internal_iface 'lan'
+option external_iface 'wan'
+option port '5000'
+option upnp_lease_file '/var/run/miniupnpd.leases'
+option igdv1 '1'
+TEXT
+
+          # uhttpd
           HTTPD_FILE="package/network/services/uhttpd/files/uhttpd.config"
           mkdir -p "package/network/services/uhttpd/files"
-          printf "config uhttpd 'main'\n\tlist listen_http '0.0.0.0:80'\n\tlist listen_http '[::]:80'\n\tlist listen_https '0.0.0.0:443'\n\tlist listen_https '[::]:443'\n\toption redirect_https '0'\n\toption home '/www'\n\toption rfc1918_filter '1'\n\toption max_requests '3'\n\toption max_connections '100'\n\toption cert '/etc/uhttpd.crt'\n\toption key '/etc/uhttpd.key'\n\toption cgi_prefix '/cgi-bin'\n\tlist lua_prefix '/cgi-bin/luci=/usr/lib/lua/luci/sgi/uhttpd.lua'\n\toption script_timeout '60'\n\toption network_timeout '30'\n\toption http_keepalive '20'\n\toption tcp_keepalive '1'\n\toption ubus_prefix '/ubus'\n\toption index_page 'cgi-bin/luci'\n\toption no_dirlists '1'\n" > "$HTTPD_FILE"
-          # ========== Argon主题默认 ==========
+          cat > "$HTTPD_FILE" <<'TEXT'
+config uhttpd 'main'
+list listen_http '0.0.0.0:80'
+list listen_http '[::]:80'
+list listen_https '0.0.0.0:443'
+list listen_https '[::]:443'
+option redirect_https '0'
+option home '/www'
+option rfc1918_filter '1'
+option max_requests '3'
+option max_connections '100'
+option cert '/etc/uhttpd.crt'
+option key '/etc/uhttpd.key'
+option cgi_prefix '/cgi-bin'
+list lua_prefix '/cgi-bin/luci=/usr/lib/lua/luci/sgi/uhttpd.lua'
+option script_timeout '60'
+option network_timeout '30'
+option http_keepalive '20'
+option tcp_keepalive '1'
+option ubus_prefix '/ubus'
+option index_page 'cgi-bin/luci'
+option no_dirlists '1'
+TEXT
+
+          # Argon 默认
           ARGON_FILE="package/luci-theme-argon/luci-app-argon-config/root/etc/uci-defaults/99_argon_default"
           mkdir -p "package/luci-theme-argon/luci-app-argon-config/root/etc/uci-defaults"
-          printf "#!/bin/sh\nuci set luci.main.mediaurlbase='/luci-static/argon'\nuci commit luci\nexit 0\n" > "$ARGON_FILE"
+          cat > "$ARGON_FILE" <<'TEXT'
+#!/bin/sh
+uci set luci.main.mediaurlbase='/luci-static/argon'
+uci commit luci
+exit 0
+TEXT
           chmod +x "$ARGON_FILE"
-          # ========== Shunt 开机默认主备配置（wan主，wan2备）【注释，不再生成shunt默认uci】 ==========
-          # SHUNT_UCI_FILE="package/base-files/files/etc/uci-defaults/98-shunt-default"
-          # mkdir -p "package/base-files/files/etc/uci-defaults"
-          # cat > "$SHUNT_UCI_FILE" <<'EOF'
-          # #!/bin/sh
-          # uci set shunt.main.enabled='1'
-          # uci set shunt.main.mode='backup'
-          # uci set shunt.main.delay='3'
-          # uci set shunt.main.failover_delay='3'
-          # uci set shunt.main.recovery_delay='10'
-          # uci set shunt.wan1.interface='wan'
-          # uci set shunt.wan1.weight='100'
-          # uci set shunt.wan1.gateway='auto'
-          # uci set shunt.wan1.enabled='1'
-          # uci set shunt.wan2.interface='wan2'
-          # uci set shunt.wan2.weight='50'
-          # uci set shunt.wan2.gateway='auto'
-          # uci set shunt.wan2.enabled='1'
-          # uci commit shunt
-          # /etc/init.d/shunt restart
-          # exit 0
-          # EOF
-          # chmod +x "$SHUNT_UCI_FILE"
 
           make defconfig
 
@@ -167,8 +197,6 @@ jobs:
             [ -z "$p" ] && continue
             grep -q "^CONFIG_PACKAGE_${p}=y" .config || MISSING="${MISSING} ${p}"
           done
-          # grep -q "^CONFIG_PACKAGE_shunt=y" .config || MISSING="${MISSING} shunt"
-          # grep -q "^CONFIG_PACKAGE_luci-app-shunt=y" .config || MISSING="${MISSING} luci-app-shunt"
           if [ -n "${MISSING}" ]; then
             echo "::warning title=部分包未生效::包名不存在或依赖不满足，已被 defconfig 丢弃：${MISSING}"
           fi
