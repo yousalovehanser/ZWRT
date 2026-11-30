@@ -18,7 +18,7 @@ on:
         description: '插件包名（逗号分隔）'
         type: string
         required: false
-        default: 'luci-app-zte-iptv,luci-app-prism,luci-app-fwupdate,luci-theme-argon,miniupnpd-nftables,luci-app-upnp,luci-i18n-upnp-zh-cn,luci-app-uhttpd,luci-i18n-uhttpd-zh-cn,wget-ssl,dnsmasq-full'
+        default: 'luci-app-zte-iptv,luci-app-prism,luci-app-fwupdate,luci-theme-argon,luci-app-argon-config,luci-i18n-argon-config-zh-cn,luci-compat,luci-theme-bootstrap,luci-theme-material,miniupnpd-nftables,luci-app-upnp,luci-i18n-upnp-zh-cn,luci-app-uhttpd,luci-i18n-uhttpd-zh-cn,wget-ssl,dnsmasq-full'
       initramfs:
         description: '生成 initramfs'
         type: boolean
@@ -65,10 +65,22 @@ jobs:
           git clone --depth 1 --branch "$REPO_BRANCH" "$REPO_URL" zwrt
           cd zwrt
           echo "源码提交：$(git log -1 --pretty='%h %s')"
+      - name: 获取北京时间(Asia/Shanghai)
+        id: get_cst_date
+        run: |
+          echo "CST_DATE=$(TZ=Asia/Shanghai date +%Y.%m.%d)" >> $GITHUB_ENV
       - name: 更新 feeds
         working-directory: zwrt
         run: |
           ./scripts/feeds update -a
+      - name: 拉取 luci-app-argon-config（自带中文翻译源）
+        working-directory: zwrt
+        run: |
+          rm -rf package/luci-app-argon-config
+          git clone --depth=1 https://github.com/jerrykuku/luci-app-argon-config package/luci-app-argon-config
+      - name: feeds install
+        working-directory: zwrt
+        run: |
           ./scripts/feeds install -a
       - name: 生成配置与注入
         working-directory: zwrt
@@ -161,9 +173,9 @@ jobs:
           echo "option ubus_prefix '/ubus'" >> "$HTTPD_FILE"
           echo "option index_page 'cgi-bin/luci'" >> "$HTTPD_FILE"
           echo "option no_dirlists '1'" >> "$HTTPD_FILE"
-          # Argon
-          ARGON_FILE="package/luci-theme-argon/luci-app-argon-config/root/etc/uci-defaults/99_argon_default"
-          mkdir -p "package/luci-theme-argon/luci-app-argon-config/root/etc/uci-defaults"
+          # Argon 默认主题uci-defaults
+          ARGON_FILE="package/luci-app-argon-config/root/etc/uci-defaults/99_argon_default"
+          mkdir -p "package/luci-app-argon-config/root/etc/uci-defaults"
           echo "#!/bin/sh" > "$ARGON_FILE"
           echo "uci set luci.main.mediaurlbase='/luci-static/argon'" >> "$ARGON_FILE"
           echo "uci commit luci" >> "$ARGON_FILE"
@@ -216,13 +228,14 @@ jobs:
         if: success()
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: build-${{ github.run_id }}
-          name: ZWRT-${{ inputs.device }} | ${{ github.run_id }}
+          tag_name: ${{ env.CST_DATE }}-build-${{ github.run_id }}
+          name: ZWRT-${{ inputs.device }} | ${{ env.CST_DATE }} | ${{ github.run_id }}
           body: |
             自动化编译 ZWRT 固件
-            机型：${{ inputs.device }}
-            插件：${{ inputs.plugins }}
-            编译运行ID：${{ github.run_id }}
+            🕒 编译日期（北京时间）：${{ env.CST_DATE }}
+            📱 机型：${{ inputs.device }}
+            🧩 插件：${{ inputs.plugins }}
+            🆔 编译运行ID：${{ github.run_id }}
           files: |
             firmware/*sysupgrade*
             firmware/*initramfs*
@@ -230,7 +243,6 @@ jobs:
             firmware/config-*.txt
           draft: false
           prerelease: false
-      # ✅ 这里和上面的发布步骤同级！！之前就是缩进错在这里
       - name: 上传到 Actions Artifacts 备份
         uses: actions/upload-artifact@v7
         if: success()
