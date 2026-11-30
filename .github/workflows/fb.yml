@@ -32,7 +32,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  REPO_URL: https://github.com/walter935581890/ZWRT.git
+  REPO_URL: https://github.com/fxfall/ZWRT.git
   REPO_BRANCH: master
   TZ: Asia/Shanghai
 
