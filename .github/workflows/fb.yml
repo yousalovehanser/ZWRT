@@ -73,7 +73,6 @@ jobs:
           # shunt 源码仓库（官方 itdoginfo）【注释，不再拉取shunt】
           # git clone https://github.com/itdoginfo/shunt.git package/shunt
           # git clone https://github.com/itdoginfo/luci-app-shunt.git package/luci-app-shunt
-
           # if [ -d "package/shunt" ] && [ -d "package/luci-app-shunt" ]; then
           # echo "shunt + luci-app-shunt 拉取成功"
           # else
@@ -108,7 +107,6 @@ jobs:
           # 强制编译 shunt + luci界面【注释，不再编译shunt】
           # echo "CONFIG_PACKAGE_shunt=y" >> .config
           # echo "CONFIG_PACKAGE_luci-app-shunt=y" >> .config
-
           echo "CONFIG_PACKAGE_kmod-nf-conntrack-netlink=y" >> .config
           echo "# CONFIG_PACKAGE_dnsmasq is not set" >> .config
           # ========== SQM-NPU 默认配置 ==========
@@ -140,17 +138,14 @@ jobs:
           # uci set shunt.main.delay='3'
           # uci set shunt.main.failover_delay='3'
           # uci set shunt.main.recovery_delay='10'
-
           # uci set shunt.wan1.interface='wan'
           # uci set shunt.wan1.weight='100'
           # uci set shunt.wan1.gateway='auto'
           # uci set shunt.wan1.enabled='1'
-
           # uci set shunt.wan2.interface='wan2'
           # uci set shunt.wan2.weight='50'
           # uci set shunt.wan2.gateway='auto'
           # uci set shunt.wan2.enabled='1'
-
           # uci commit shunt
           # /etc/init.d/shunt restart
           # exit 0
@@ -174,7 +169,6 @@ jobs:
           done
           # grep -q "^CONFIG_PACKAGE_shunt=y" .config || MISSING="${MISSING} shunt"
           # grep -q "^CONFIG_PACKAGE_luci-app-shunt=y" .config || MISSING="${MISSING} luci-app-shunt"
-
           if [ -n "${MISSING}" ]; then
             echo "::warning title=部分包未生效::包名不存在或依赖不满足，已被 defconfig 丢弃：${MISSING}"
           fi
@@ -194,8 +188,8 @@ jobs:
         run: |
           OUT="$GITHUB_WORKSPACE/firmware"
           mkdir -p "$OUT"
-          cp -v bin/targets/zte/zx279133/_sysupgrade_ "$OUT/" 2>/dev/null || true
-          cp -v bin/targets/zte/zx279133/_initramfs_ "$OUT/" 2>/dev/null || true
+          cp -v bin/targets/zte/zx279133/*_sysupgrade_ "$OUT/" 2>/dev/null || true
+          cp -v bin/targets/zte/zx279133/*_initramfs_ "$OUT/" 2>/dev/null || true
           cp -v bin/targets/zte/zx279133/sha256sums*   "$OUT/" 2>/dev/null || true
           cp -v .config "$OUT/config-${DEVICE}.txt"
       - name: 自动发布到 Release
@@ -208,11 +202,9 @@ jobs:
             自动化编译生成的 ZWRT 固件
             机型: ${{ inputs.device }}
             插件: ${{ inputs.plugins }}
-            # ✅ 内置 shunt + luci-app-shunt
-            # ✅ 默认配置：wan主、wan2备故障切换
           files: |
-            firmware/_sysupgrade_
-            firmware/_initramfs_
+            firmware/*_sysupgrade_
+            firmware/*_initramfs_
             firmware/sha256sums*
             firmware/config-*.txt
           draft: false
