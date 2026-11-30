@@ -52,7 +52,6 @@ jobs:
           sudo docker image prune --all --force || true
           sudo apt-get clean
           df -h /
-
       - name: 安装编译依赖
         run: |
           sudo apt-get update
@@ -61,47 +60,43 @@ jobs:
             sudo apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 || echo "跳过不可用依赖: $p"
           done
           gcc --version | head -1
-
       - name: 克隆 ZWRT 源码
         run: |
           git clone --depth 1 --branch "$REPO_BRANCH" "$REPO_URL" zwrt
           cd zwrt
           echo "源码提交：$(git log -1 --pretty='%h %s')"
-
       - name: 更新 feeds + 拉取 shunt 核心 + luci-app-shunt
         working-directory: zwrt
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+          # shunt 源码仓库（官方 itdoginfo）【注释，不再拉取shunt】
+          # git clone https://github.com/itdoginfo/shunt.git package/shunt
+          # git clone https://github.com/itdoginfo/luci-app-shunt.git package/luci-app-shunt
 
-          # shunt 源码仓库（官方 itdoginfo）
-          git clone https://github.com/itdoginfo/shunt.git package/shunt
-          git clone https://github.com/itdoginfo/luci-app-shunt.git package/luci-app-shunt
-
-          if [ -d "package/shunt" ] && [ -d "package/luci-app-shunt" ]; then
-            echo "shunt + luci-app-shunt 拉取成功"
-          else
-            echo "::error::shunt 或者 luci-app-shunt 拉取失败"
-            exit 1
-          fi
-
+          # if [ -d "package/shunt" ] && [ -d "package/luci-app-shunt" ]; then
+          # echo "shunt + luci-app-shunt 拉取成功"
+          # else
+          # echo "::error::shunt 或者 luci-app-shunt 拉取失败"
+          # exit 1
+          # fi
       - name: 生成配置与注入 + Shunt 默认主备配置
         working-directory: zwrt
         run: |
           set -euo pipefail
 
           case "$DEVICE" in
-            zte_zxslc-sr1010|zte_zxslc-sr1010-max|star_sg350h|zte_f7005mv3|zte_g7615) ;;
-            *) echo "::error::未知机型: $DEVICE"; exit 1 ;;
+          zte_zxslc-sr1010|zte_zxslc-sr1010-max|star_sg350h|zte_f7005mv3|zte_g7615) ;;
+          *) echo "::error::未知机型: $DEVICE"; exit 1 ;;
           esac
 
           if [ "${INITRAMFS}" = "true" ]; then INIT_Y=y; else INIT_Y=n; fi
 
           {
-            echo "CONFIG_TARGET_zte=y"
-            echo "CONFIG_TARGET_zte_zx279133=y"
-            echo "CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y"
-            echo "CONFIG_TARGET_ROOTFS_INITRAMFS=${INIT_Y}"
+          echo "CONFIG_TARGET_zte=y"
+          echo "CONFIG_TARGET_zte_zx279133=y"
+          echo "CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y"
+          echo "CONFIG_TARGET_ROOTFS_INITRAMFS=${INIT_Y}"
           } > .config
 
           IFS=',' read -r -a PKGS <<< "${PLUGINS:-}"
@@ -110,63 +105,57 @@ jobs:
             [ -z "$p" ] && continue
             echo "CONFIG_PACKAGE_${p}=y" >> .config
           done
-
-          # 强制编译 shunt + luci界面
-          echo "CONFIG_PACKAGE_shunt=y" >> .config
-          echo "CONFIG_PACKAGE_luci-app-shunt=y" >> .config
+          # 强制编译 shunt + luci界面【注释，不再编译shunt】
+          # echo "CONFIG_PACKAGE_shunt=y" >> .config
+          # echo "CONFIG_PACKAGE_luci-app-shunt=y" >> .config
 
           echo "CONFIG_PACKAGE_kmod-nf-conntrack-netlink=y" >> .config
           echo "# CONFIG_PACKAGE_dnsmasq is not set" >> .config
-
           # ========== SQM-NPU 默认配置 ==========
           SQM_CONF_DIR="package/zte/sqm-npu-policy/files"
           mkdir -p "$SQM_CONF_DIR/etc/config"
           mkdir -p "$SQM_CONF_DIR/etc/sqm-npu"
           printf "config wan 'wan'\n\toption enabled '1'\n\toption upload '95000'\n\toption download '0'\n\toption profile 'smart'\n\toption sensitivity 'medium'\n\toption obs_pkts '32'\n\toption udp_game_max_pps '450'\n\toption ack_demote_ratio '20'\n\toption ds_bt_mode 'auto'\n\toption ds_bt_percent '65'\n\toption ds_bulk_percent '85'\n\toption elephant_mb '16'\n\toption port_ttl '600'\n\toption p2p_ttl '180'\n\toption trust_dscp '1'\n\toption q0_cap_percent '25'\n\toption wan_weights '262143 131072 65536 16384 16384 8192 3072 1536'\n\toption strict_q0 '1'\n\toption enable_oaf_sigs '0'\n" > "$SQM_CONF_DIR/etc/config/sqm-npu"
           echo "# Custom OAF Rules Disabled" > "$SQM_CONF_DIR/etc/sqm-npu/custom_oaf.cfg"
-
           # ========== UPnP 默认配置 ==========
           UPNP_FILE="package/network/services/miniupnpd/files/upnpd.config"
           mkdir -p "package/network/services/miniupnpd/files"
           printf "config upnpd 'config'\n\toption enabled '1'\n\toption enable_natpmp '1'\n\toption enable_upnp '1'\n\toption secure_mode '1'\n\toption log_output '0'\n\toption download '768000'\n\toption upload '6000'\n\toption internal_iface 'lan'\n\toption external_iface 'wan'\n\toption port '5000'\n\toption upnp_lease_file '/var/run/miniupnpd.leases'\n\toption igdv1 '1'\n" > "$UPNP_FILE"
-
           # ========== uhttpd ==========
           HTTPD_FILE="package/network/services/uhttpd/files/uhttpd.config"
           mkdir -p "package/network/services/uhttpd/files"
           printf "config uhttpd 'main'\n\tlist listen_http '0.0.0.0:80'\n\tlist listen_http '[::]:80'\n\tlist listen_https '0.0.0.0:443'\n\tlist listen_https '[::]:443'\n\toption redirect_https '0'\n\toption home '/www'\n\toption rfc1918_filter '1'\n\toption max_requests '3'\n\toption max_connections '100'\n\toption cert '/etc/uhttpd.crt'\n\toption key '/etc/uhttpd.key'\n\toption cgi_prefix '/cgi-bin'\n\tlist lua_prefix '/cgi-bin/luci=/usr/lib/lua/luci/sgi/uhttpd.lua'\n\toption script_timeout '60'\n\toption network_timeout '30'\n\toption http_keepalive '20'\n\toption tcp_keepalive '1'\n\toption ubus_prefix '/ubus'\n\toption index_page 'cgi-bin/luci'\n\toption no_dirlists '1'\n" > "$HTTPD_FILE"
-
           # ========== Argon主题默认 ==========
           ARGON_FILE="package/luci-theme-argon/luci-app-argon-config/root/etc/uci-defaults/99_argon_default"
           mkdir -p "package/luci-theme-argon/luci-app-argon-config/root/etc/uci-defaults"
           printf "#!/bin/sh\nuci set luci.main.mediaurlbase='/luci-static/argon'\nuci commit luci\nexit 0\n" > "$ARGON_FILE"
           chmod +x "$ARGON_FILE"
+          # ========== Shunt 开机默认主备配置（wan主，wan2备）【注释，不再生成shunt默认uci】 ==========
+          # SHUNT_UCI_FILE="package/base-files/files/etc/uci-defaults/98-shunt-default"
+          # mkdir -p "package/base-files/files/etc/uci-defaults"
+          # cat > "$SHUNT_UCI_FILE" <<'EOF'
+          # #!/bin/sh
+          # uci set shunt.main.enabled='1'
+          # uci set shunt.main.mode='backup'
+          # uci set shunt.main.delay='3'
+          # uci set shunt.main.failover_delay='3'
+          # uci set shunt.main.recovery_delay='10'
 
-          # ========== Shunt 开机默认主备配置（wan主，wan2备） ==========
-          SHUNT_UCI_FILE="package/base-files/files/etc/uci-defaults/98-shunt-default"
-          mkdir -p "package/base-files/files/etc/uci-defaults"
-          cat > "$SHUNT_UCI_FILE" <<'EOF'
-#!/bin/sh
-uci set shunt.main.enabled='1'
-uci set shunt.main.mode='backup'
-uci set shunt.main.delay='3'
-uci set shunt.main.failover_delay='3'
-uci set shunt.main.recovery_delay='10'
+          # uci set shunt.wan1.interface='wan'
+          # uci set shunt.wan1.weight='100'
+          # uci set shunt.wan1.gateway='auto'
+          # uci set shunt.wan1.enabled='1'
 
-uci set shunt.wan1.interface='wan'
-uci set shunt.wan1.weight='100'
-uci set shunt.wan1.gateway='auto'
-uci set shunt.wan1.enabled='1'
+          # uci set shunt.wan2.interface='wan2'
+          # uci set shunt.wan2.weight='50'
+          # uci set shunt.wan2.gateway='auto'
+          # uci set shunt.wan2.enabled='1'
 
-uci set shunt.wan2.interface='wan2'
-uci set shunt.wan2.weight='50'
-uci set shunt.wan2.gateway='auto'
-uci set shunt.wan2.enabled='1'
-
-uci commit shunt
-/etc/init.d/shunt restart
-exit 0
-EOF
-          chmod +x "$SHUNT_UCI_FILE"
+          # uci commit shunt
+          # /etc/init.d/shunt restart
+          # exit 0
+          # EOF
+          # chmod +x "$SHUNT_UCI_FILE"
 
           make defconfig
 
@@ -183,36 +172,32 @@ EOF
             [ -z "$p" ] && continue
             grep -q "^CONFIG_PACKAGE_${p}=y" .config || MISSING="${MISSING} ${p}"
           done
-          grep -q "^CONFIG_PACKAGE_shunt=y" .config || MISSING="${MISSING} shunt"
-          grep -q "^CONFIG_PACKAGE_luci-app-shunt=y" .config || MISSING="${MISSING} luci-app-shunt"
+          # grep -q "^CONFIG_PACKAGE_shunt=y" .config || MISSING="${MISSING} shunt"
+          # grep -q "^CONFIG_PACKAGE_luci-app-shunt=y" .config || MISSING="${MISSING} luci-app-shunt"
 
           if [ -n "${MISSING}" ]; then
             echo "::warning title=部分包未生效::包名不存在或依赖不满足，已被 defconfig 丢弃：${MISSING}"
           fi
-
       - name: 预下载源码包
         working-directory: zwrt
         run: |
           set -o pipefail
           make -j"$(nproc)" download 2>&1 | tee download.log || make -j1 download 2>&1 | tee -a download.log
-
       - name: 编译固件
         working-directory: zwrt
         run: |
           set -o pipefail
           make -j"$(nproc)" 2>&1 | tee build.log
-
       - name: 整理固件产物
         if: success()
         working-directory: zwrt
         run: |
           OUT="$GITHUB_WORKSPACE/firmware"
           mkdir -p "$OUT"
-          cp -v bin/targets/zte/zx279133/*sysupgrade* "$OUT/" 2>/dev/null || true
-          cp -v bin/targets/zte/zx279133/*initramfs* "$OUT/" 2>/dev/null || true
+          cp -v bin/targets/zte/zx279133/_sysupgrade_ "$OUT/" 2>/dev/null || true
+          cp -v bin/targets/zte/zx279133/_initramfs_ "$OUT/" 2>/dev/null || true
           cp -v bin/targets/zte/zx279133/sha256sums*   "$OUT/" 2>/dev/null || true
           cp -v .config "$OUT/config-${DEVICE}.txt"
-
       - name: 自动发布到 Release
         if: success()
         uses: softprops/action-gh-release@v2
@@ -223,16 +208,15 @@ EOF
             自动化编译生成的 ZWRT 固件
             机型: ${{ inputs.device }}
             插件: ${{ inputs.plugins }}
-            ✅ 内置 shunt + luci-app-shunt
-            ✅ 默认配置：wan主、wan2备故障切换
+            # ✅ 内置 shunt + luci-app-shunt
+            # ✅ 默认配置：wan主、wan2备故障切换
           files: |
-            firmware/*sysupgrade*
-            firmware/*initramfs*
+            firmware/_sysupgrade_
+            firmware/_initramfs_
             firmware/sha256sums*
             firmware/config-*.txt
           draft: false
           prerelease: false
-
       - name: 上传到 Actions Artifacts 备份
         uses: actions/upload-artifact@v5
         if: success()
