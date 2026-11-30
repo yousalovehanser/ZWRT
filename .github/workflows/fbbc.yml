@@ -76,8 +76,8 @@ jobs:
           set -euo pipefail
 
           case "$DEVICE" in
-          zte_zxslc-sr1010|zte_zxslc-sr1010-max|star_sg350h|zte_f7005mv3|zte_g7615) ;;
-          *) echo "::error::未知机型: $DEVICE"; exit 1 ;;
+            zte_zxslc-sr1010|zte_zxslc-sr1010-max|star_sg350h|zte_f7005mv3|zte_g7615) ;;
+            *) echo "::error::未知机型: $DEVICE"; exit 1 ;;
           esac
 
           if [ "${INITRAMFS}" = "true" ]; then INIT_Y=y; else INIT_Y=n; fi
@@ -97,7 +97,6 @@ jobs:
           done
           echo "CONFIG_PACKAGE_kmod-nf-conntrack-netlink=y" >> .config
           echo "# CONFIG_PACKAGE_dnsmasq is not set" >> .config
-
           # SQM-NPU
           SQM_CONF_DIR="package/zte/sqm-npu-policy/files"
           mkdir -p "$SQM_CONF_DIR/etc/config" "$SQM_CONF_DIR/etc/sqm-npu"
@@ -122,7 +121,6 @@ jobs:
           echo "option strict_q0 '1'" >> "$SQM_CONF_DIR/etc/config/sqm-npu"
           echo "option enable_oaf_sigs '0'" >> "$SQM_CONF_DIR/etc/config/sqm-npu"
           echo "# Custom OAF Rules Disabled" > "$SQM_CONF_DIR/etc/sqm-npu/custom_oaf.cfg"
-
           # UPnP
           UPNP_FILE="package/network/services/miniupnpd/files/upnpd.config"
           mkdir -p "package/network/services/miniupnpd/files"
@@ -139,7 +137,6 @@ jobs:
           echo "option port '5000'" >> "$UPNP_FILE"
           echo "option upnp_lease_file '/var/run/miniupnpd.leases'" >> "$UPNP_FILE"
           echo "option igdv1 '1'" >> "$UPNP_FILE"
-
           # uhttpd
           HTTPD_FILE="package/network/services/uhttpd/files/uhttpd.config"
           mkdir -p "package/network/services/uhttpd/files"
@@ -164,7 +161,6 @@ jobs:
           echo "option ubus_prefix '/ubus'" >> "$HTTPD_FILE"
           echo "option index_page 'cgi-bin/luci'" >> "$HTTPD_FILE"
           echo "option no_dirlists '1'" >> "$HTTPD_FILE"
-
           # Argon
           ARGON_FILE="package/luci-theme-argon/luci-app-argon-config/root/etc/uci-defaults/99_argon_default"
           mkdir -p "package/luci-theme-argon/luci-app-argon-config/root/etc/uci-defaults"
@@ -208,31 +204,37 @@ jobs:
         run: |
           OUT="$GITHUB_WORKSPACE/firmware"
           mkdir -p "$OUT"
-          cp -v bin/targets/zte/zx279133/*_sysupgrade_ "$OUT/" 2>/dev/null || true
-          cp -v bin/targets/zte/zx279133/*_initramfs_ "$OUT/" 2>/dev/null || true
+          echo "==== 编译输出目录列表 ===="
+          ls -la bin/targets/zte/zx279133/
+          cp -v bin/targets/zte/zx279133/*sysupgrade* "$OUT/" 2>/dev/null || true
+          cp -v bin/targets/zte/zx279133/*initramfs* "$OUT/" 2>/dev/null || true
           cp -v bin/targets/zte/zx279133/sha256sums*   "$OUT/" 2>/dev/null || true
           cp -v .config "$OUT/config-${DEVICE}.txt"
+          echo "==== firmware目录文件 ===="
+          ls -la "$OUT"
       - name: 自动发布到 Release
         if: success()
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
-          tag_name: build-${{ github.run_number }}
-          name: ZWRT-${{ inputs.device }}-${{ github.run_number }}
+          tag_name: build-${{ github.run_id }}
+          name: ZWRT-${{ inputs.device }} | ${{ github.run_id }}
           body: |
-            自动化编译生成的 ZWRT 固件
-            机型: ${{ inputs.device }}
-            插件: ${{ inputs.plugins }}
+            自动化编译 ZWRT 固件
+            机型：${{ inputs.device }}
+            插件：${{ inputs.plugins }}
+            编译运行ID：${{ github.run_id }}
           files: |
-            firmware/*_sysupgrade_
-            firmware/*_initramfs_
+            firmware/*sysupgrade*
+            firmware/*initramfs*
             firmware/sha256sums*
             firmware/config-*.txt
           draft: false
           prerelease: false
+      # ✅ 这里和上面的发布步骤同级！！之前就是缩进错在这里
       - name: 上传到 Actions Artifacts 备份
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         if: success()
         with:
-          name: ZWRT-${{ inputs.device }}-${{ github.run_number }}
+          name: ZWRT-${{ inputs.device }}-${{ github.run_id }}
           path: firmware/
           retention-days: 15
