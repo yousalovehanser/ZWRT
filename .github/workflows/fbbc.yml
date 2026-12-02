@@ -78,6 +78,13 @@ jobs:
         run: |
           rm -rf package/luci-app-argon-config
           git clone --depth=1 https://github.com/jerrykuku/luci-app-argon-config package/luci-app-argon-config
+      - name: 克隆 Vantage 主题及仪表盘（包含流量统计插件）
+        working-directory: zwrt
+        run: |
+          rm -rf package/luci-theme-vantage
+          git clone --depth=1 https://github.com/anothaDev/luci-theme-vantage.git package/luci-theme-vantage
+          echo "=== 检查 Vantage 源码结构 ==="
+          ls -la package/luci-theme-vantage/
       - name: feeds install
         working-directory: zwrt
         run: |
@@ -107,8 +114,20 @@ jobs:
             [ -z "$p" ] && continue
             echo "CONFIG_PACKAGE_${p}=y" >> .config
           done
+          
           echo "CONFIG_PACKAGE_kmod-nf-conntrack-netlink=y" >> .config
           echo "# CONFIG_PACKAGE_dnsmasq is not set" >> .config
+          
+          # === 加入 Vantage 主题、仪表盘及流量统计 ===
+          echo "CONFIG_PACKAGE_luci-theme-vantage=y" >> .config
+          echo "CONFIG_PACKAGE_luci-app-vantage=y" >> .config
+          echo "CONFIG_PACKAGE_luci-app-vantage-traffic=y" >> .config
+          
+          # === 加入 Vantage 的中文翻译包 ===
+          echo "CONFIG_PACKAGE_luci-i18n-vantage-zh-cn=y" >> .config
+          echo "CONFIG_PACKAGE_luci-i18n-vantage-theme-zh-cn=y" >> .config
+          echo "CONFIG_PACKAGE_luci-i18n-vantage-traffic-zh-cn=y" >> .config
+          
           # SQM-NPU
           SQM_CONF_DIR="package/zte/sqm-npu-policy/files"
           mkdir -p "$SQM_CONF_DIR/etc/config" "$SQM_CONF_DIR/etc/sqm-npu"
@@ -133,6 +152,7 @@ jobs:
           echo "option strict_q0 '1'" >> "$SQM_CONF_DIR/etc/config/sqm-npu"
           echo "option enable_oaf_sigs '0'" >> "$SQM_CONF_DIR/etc/config/sqm-npu"
           echo "# Custom OAF Rules Disabled" > "$SQM_CONF_DIR/etc/sqm-npu/custom_oaf.cfg"
+          
           # UPnP
           UPNP_FILE="package/network/services/miniupnpd/files/upnpd.config"
           mkdir -p "package/network/services/miniupnpd/files"
@@ -149,6 +169,7 @@ jobs:
           echo "option port '5000'" >> "$UPNP_FILE"
           echo "option upnp_lease_file '/var/run/miniupnpd.leases'" >> "$UPNP_FILE"
           echo "option igdv1 '1'" >> "$UPNP_FILE"
+          
           # uhttpd
           HTTPD_FILE="package/network/services/uhttpd/files/uhttpd.config"
           mkdir -p "package/network/services/uhttpd/files"
@@ -173,7 +194,8 @@ jobs:
           echo "option ubus_prefix '/ubus'" >> "$HTTPD_FILE"
           echo "option index_page 'cgi-bin/luci'" >> "$HTTPD_FILE"
           echo "option no_dirlists '1'" >> "$HTTPD_FILE"
-          # Argon 默认主题uci-defaults
+          
+          # Argon 默认主题 uci-defaults
           ARGON_FILE="package/luci-app-argon-config/root/etc/uci-defaults/99_argon_default"
           mkdir -p "package/luci-app-argon-config/root/etc/uci-defaults"
           echo "#!/bin/sh" > "$ARGON_FILE"
