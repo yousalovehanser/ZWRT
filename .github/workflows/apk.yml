@@ -1,4 +1,4 @@
-name: 云编译 ZWRT 固件并自动提取 ZTE APK 发布
+name: 云编译 ZWRT 固件并自动提取 ZTE APK 后一起自动发布
 
 on:
   workflow_dispatch:
@@ -18,7 +18,8 @@ on:
         description: '插件包名（逗号分隔）'
         type: string
         required: false
-        default: 'luci-app-zte-iptv,luci-app-prism,luci-app-fwupdate,luci-theme-argon,luci-app-argon-config,luci-i18n-argon-config-zh-cn,luci-theme-vantage,luci-app-vantage,luci-app-vantage-traffic,luci-i18n-vantage-zh-cn,luci-i18n-vantage-theme-zh-cn,luci-i18n-vantage-traffic-zh-cn,luci-compat,luci-theme-bootstrap,luci-theme-material,miniupnpd-nftables,luci-app-upnp,luci-i18n-upnp-zh-cn,luci-app-uhttpd,luci-i18n-uhttpd-zh-cn,wget-ssl,dnsmasq-full'
+        # 在这里去掉了 luci-theme-bootstrap 和 luci-theme-material
+        default: 'luci-app-zte-iptv,luci-app-prism,luci-app-fwupdate,luci-theme-argon,luci-app-argon-config,luci-i18n-argon-config-zh-cn,luci-theme-vantage,luci-app-vantage,luci-app-vantage-traffic,luci-i18n-vantage-zh-cn,luci-i18n-vantage-theme-zh-cn,luci-i18n-vantage-traffic-zh-cn,luci-compat,miniupnpd-nftables,luci-app-upnp,luci-i18n-upnp-zh-cn,luci-app-uhttpd,luci-i18n-uhttpd-zh-cn,wget-ssl,dnsmasq-full'
       initramfs:
         description: '生成 initramfs'
         type: boolean
@@ -243,68 +244,79 @@ jobs:
           set -o pipefail
           make -j"$(nproc)" 2>&1 | tee build.log
 
-      - name: 提取 ZTE 相关 APK 产物
+      - name: 整理固件与 ZTE 插件产物
         if: success()
         working-directory: zwrt
         run: |
-          OUT="$GITHUB_WORKSPACE/packages"
-          mkdir -p "$OUT"
+          OUT="$GITHUB_WORKSPACE/firmware"
+          PKG_OUT="$GITHUB_WORKSPACE/packages"
+          mkdir -p "$OUT" "$PKG_OUT"
           
-          echo "==== 开始搜索 ZTE 相关的 APK ===="
+          echo "==== 1. 复制固件产物 ===="
+          cp -v bin/targets/zte/zx279133/*sysupgrade* "$OUT/" 2>/dev/null || true
+          cp -v bin/targets/zte/zx279133/*initramfs* "$OUT/" 2>/dev/null || true
+          cp -v bin/targets/zte/zx279133/sha256sums*   "$OUT/" 2>/dev/null || true
+          cp -v .config "$OUT/config-${DEVICE}.txt"
           
-          # 1. 搜索 bin/packages 目录下所有包含 zte 的 apk 文件
-          echo "--- 正在搜索文件名带 zte 的 APK ---"
+          echo "==== 2. 提取 ZTE 相关软件包 ===="
+          # 搜索带 zte 的 apk
           find bin/packages -type f -name "*zte*.apk" | while read -r file; do
             echo "提取: $file"
-            cp -v "$file" "$OUT/"
+            cp -v "$file" "$PKG_OUT/"
           done
-          
-          # 2. 搜索由 package/zte 目录下源码编译出来的 apk（有时候包名可能不含 zte 字样）
-          echo "--- 正在搜索通过 package/zte 编译出的 APK ---"
+          # 搜索 package/zte 目录下编译出来的 apk
           if [ -d "package/zte" ]; then
             for pkg_dir in package/zte/*; do
               if [ -d "$pkg_dir" ]; then
                 pkg_name=$(basename "$pkg_dir")
                 find bin/packages -type f -name "*${pkg_name}*.apk" | while read -r file; do
                   echo "提取: $file"
-                  cp -v "$file" "$OUT/"
+                  cp -v "$file" "$PKG_OUT/"
                 done
               fi
             done
           fi
           
-          # 3. 如果压根没找到 apk，尝试找 ipk（防止源码默认只产出 ipk）
-          if [ -z "$(ls -A $OUT)" ]; then
+          # 兜底检查：如果是旧版源码，提取 ipk
+          if [ -z "$(ls -A $PKG_OUT)" ]; then
             echo "::warning::未找到 APK 产物，尝试提取 IPK..."
             find bin/packages -type f -name "*zte*.ipk" -o -name "sqm-npu-policy*.ipk" | while read -r file; do
-              cp -v "$file" "$OUT/"
+              cp -v "$file" "$PKG_OUT/"
             done
           fi
 
-          echo "==== 最终提取的产物列表 ===="
+          echo "==== 最终固件目录 ===="
           ls -la "$OUT"
-
-      - name: 上传到 Actions Artifacts 备份
-        uses: actions/upload-artifact@v4
-        if: success()
-        with:
-          name: ZWRT-ZTE-Packages-${{ github.run_id }}
-          path: packages/
-          retention-days: 15
+          echo "==== 最终软件包目录 ===="
+          ls -la "$PKG_OUT"
 
       - name: 自动发布到 Release
         if: success()
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ env.CST_DATE }}-zte-apk-${{ github.run_id }}
-          name: ZWRT ZTE APK | ${{ env.CST_DATE }} | ${{ github.run_id }}
+          tag_name: ${{ env.CST_DATE }}-build-${{ github.run_id }}
+          name: ZWRT-${{ inputs.device }} | ${{ env.CST_DATE }} | ${{ github.run_id }}
           body: |
             🤖 自动化编译 ZWRT 固件并提取 ZTE 插件包
             🕒 编译日期（北京时间）：${{ env.CST_DATE }}
             📱 机型：${{ inputs.device }}
-            🧩 提取包：文件名带 zte 或由 package/zte 目录编译出的 APK（兼容 IPK）
+            🧩 插件：${{ inputs.plugins }}
             🆔 编译运行ID：${{ github.run_id }}
           files: |
+            firmware/*sysupgrade*
+            firmware/*initramfs*
+            firmware/sha256sums*
+            firmware/config-*.txt
             packages/*
           draft: false
           prerelease: false
+
+      - name: 上传到 Actions Artifacts 备份
+        uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: ZWRT-${{ inputs.device }}-${{ github.run_id }}
+          path: |
+            firmware/
+            packages/
+          retention-days: 15
