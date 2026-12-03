@@ -22,7 +22,7 @@ jobs:
       - name: 安装编译依赖 (含修复工具)
         run: |
           sudo apt-get update
-          # 加入了 lua5.1 和 libdeflate-tools 解决解压问题
+          # 包含 lua5.1 (host lua 编译需要) 和 libdeflate-tools (解压需要)
           PKGS="lua5.1 libdeflate-tools autoconf automake autopoint bash bison build-essential bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk gettext git gperf haveged help2man intltool libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano ninja-build p7zip-full patch pkgconf python3 python3-pip python3-ply python3-setuptools python3-docutils python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd"
           for p in $PKGS; do
             sudo apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 || echo "跳过不可用依赖: $p"
@@ -38,7 +38,7 @@ jobs:
         working-directory: zwrt
         run: |
           ./scripts/feeds update -a
-          # 只安装基础依赖，避免 feeds 中的所有包产生循环依赖导致 defconfig 失败
+          # 只安装基础依赖，避免循环依赖导致 defconfig 失败
           ./scripts/feeds install luci-base luci-compat
 
       - name: 生成配置 (开启 APK 并选中 QOS 插件)
@@ -47,7 +47,7 @@ jobs:
           # 开启 APK 编译支持
           echo "CONFIG_USE_APK=y" > .config
           
-          # 配置目标平台架构
+          # 配置目标平台架构 (必须与源码默认架构对应，这决定了工具链)
           echo "CONFIG_TARGET_zte=y" >> .config
           echo "CONFIG_TARGET_zte_zx279133=y" >> .config
           
@@ -81,15 +81,21 @@ jobs:
         run: |
           set -o pipefail
           echo "开始构建 host tools..."
-          # 构建基础主机工具，解决之前 sed 找不到的问题
           make tools/install V=s 2>&1 | tee build-tools.log
+
+      - name: 构建交叉编译工具链 (解决 libgcc 缺失)
+        working-directory: zwrt
+        run: |
+          set -o pipefail
+          echo "开始构建 toolchain..."
+          # 这一步必须成功，否则无法生成 libgcc_s.so.* 和目标平台交叉编译器
+          make toolchain/install V=s 2>&1 | tee build-toolchain.log
 
       - name: 编译指定的 ZTE QOS 软件包
         working-directory: zwrt
         run: |
           set -o pipefail
           echo "开始编译 zte-core..."
-          # tools/install 已经初始化了环境，这里可以直接编译
           make package/zte/zte-core/compile V=s 2>&1 | tee build-zte-core.log
           
           echo "开始编译 sqm-npu-policy..."
