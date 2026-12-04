@@ -1,0 +1,294 @@
+name: 云编译 ZWRT 固件并自动提取 ZTE APK 后一起自动发布
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: '机型'
+        type: choice
+        required: true
+        default: 'zte_zxslc-sr1010'
+        options:
+          - 'zte_zxslc-sr1010'
+          - 'zte_zxslc-sr1010-max'
+          - 'star_sg350h'
+          - 'zte_f7005mv3'
+          - 'zte_g7615'
+      plugins:
+        description: '插件包名（逗号分隔）'
+        type: string
+        required: false
+        default: 'luci-app-zte-iptv,luci-app-prism,luci-app-fwupdate,luci-theme-argon,luci-app-argon-config,luci-i18n-argon-config-zh-cn,luci-theme-vantage,luci-app-vantage,luci-app-vantage-traffic,luci-i18n-vantage-zh-cn,luci-i18n-vantage-theme-zh-cn,luci-i18n-vantage-traffic-zh-cn,luci-compat,miniupnpd-nftables,luci-app-upnp,luci-i18n-upnp-zh-cn,luci-app-uhttpd,luci-i18n-uhttpd-zh-cn,wget-ssl,dnsmasq-full'
+      initramfs:
+        description: '生成 initramfs'
+        type: boolean
+        default: true
+      oaf_enable:
+        description: '开启 SQM-NPU OAF 特征识别'
+        type: boolean
+        default: false
+      enable_mwan3:
+        description: '编译 dl12345 版 mwan3'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: zwrt-build-${{ github.ref }}-${{ inputs.device }}
+  cancel-in-progress: false
+
+env:
+  REPO_URL: https://github.com/fxfall/ZWRT.git
+  REPO_BRANCH: master
+  TZ: Asia/Shanghai
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      DEVICE: ${{ inputs.device }}
+      PLUGINS: ${{ inputs.plugins }}
+      INITRAMFS: ${{ inputs.initramfs }}
+      OAF_ENABLE: ${{ inputs.oaf_enable }}
+      ENABLE_MWAN3: ${{ inputs.enable_mwan3 }}
+
+    steps:
+      - name: 释放磁盘空间
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /usr/share/swift /opt/ghc || true
+          sudo docker image prune --all --force || true
+          sudo apt-get clean
+          df -h /
+
+      - name: 安装编译依赖
+        run: |
+          sudo apt-get update
+          PKGS="autoconf automake autopoint bash bison build-essential bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk gettext git gperf haveged help2man intltool libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano ninja-build p7zip-full patch pkgconf python3 python3-pip python3-ply python3-setuptools python3-docutils python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd"
+          for p in $PKGS; do
+            sudo apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 || echo "跳过不可用依赖: $p"
+          done
+          gcc --version | head -1
+
+      - name: 克隆 ZWRT 源码
+        run: |
+          git clone --depth 1 --branch "$REPO_BRANCH" "$REPO_URL" zwrt
+          cd zwrt
+          echo "源码提交：$(git log -1 --pretty='%h %s')"
+
+      - name: 获取北京时间
+        id: get_cst_date
+        run: |
+          echo "CST_DATE=$(TZ=Asia/Shanghai date +%Y.%m.%d)" >> $GITHUB_ENV
+
+      - name: 更新并安装 feeds + 拉取自定义 mwan3（屏蔽原版）
+        working-directory: zwrt
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+          rm -rf feeds/packages/net/mwan3
+          rm -rf feeds/luci/applications/luci-app-mwan3
+
+          echo "== 拉取第三方 mwan3 核心 =="
+          rm -rf package/mwan3-custom
+          git clone --depth 1 https://github.com/dl12345/mwan3.git package/mwan3-custom
+
+          echo "== 拉取第三方 mwan3 网页界面 =="
+          rm -rf package/luci-app-mwan3-custom
+          git clone --depth 1 https://github.com/dl12345/luci-app-mwan3.git package/luci-app-mwan3-custom
+
+          if [ -d "package/mwan3-custom" ] && [ -d "package/luci-app-mwan3-custom" ]; then
+            echo "mwan3 核心及界面拉取成功"
+          else
+            echo "::error::mwan3 拉取失败"
+            exit 1
+          fi
+
+      - name: 拉取 luci-app-argon-config
+        working-directory: zwrt
+        run: |
+          rm -rf package/luci-app-argon-config
+          git clone --depth 1 https://github.com/jerrykuku/luci-app-argon-config package/luci-app-argon-config
+          test -d package/luci-app-argon-config || exit 1
+
+      - name: 克隆 Vantage 主题及仪表盘
+        working-directory: zwrt
+        run: |
+          rm -rf package/luci-theme-vantage
+          git clone --depth 1 https://github.com/anothaDev/luci-theme-vantage.git package/luci-theme-vantage
+          test -d package/luci-theme-vantage || exit 1
+
+      - name: 生成配置 + uci-defaults 注入
+        working-directory: zwrt
+        run: |
+          set -euo pipefail
+
+          case "$DEVICE" in
+            zte_zxslc-sr1010|zte_zxslc-sr1010-max|star_sg350h|zte_f7005mv3|zte_g7615) ;;
+            *) echo "::error::未知机型: $DEVICE"; exit 1 ;;
+          esac
+
+          if [ "${INITRAMFS}" = "true" ]; then INIT_Y=y; else INIT_Y=n; fi
+          OAF_Y="n"
+          [ "${OAF_ENABLE}" = "true" ] && OAF_Y="y"
+
+          {
+            echo "CONFIG_TARGET_zte=y"
+            echo "CONFIG_TARGET_zte_zx279133=y"
+            echo "CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y"
+            echo "CONFIG_TARGET_ROOTFS_INITRAMFS=${INIT_Y}"
+          } > .config
+
+          IFS=',' read -r -a PKGS <<< "${PLUGINS:-}"
+          for p in "${PKGS[@]}"; do
+            p="$(echo "$p" | tr -d '[:space:]')"
+            [ -z "$p" ] && continue
+            echo "CONFIG_PACKAGE_${p}=y" >> .config
+          done
+
+          if [ "${ENABLE_MWAN3}" = "true" ]; then
+            echo "CONFIG_PACKAGE_mwan3=y" >> .config
+            echo "CONFIG_PACKAGE_luci-app-mwan3=y" >> .config
+          fi
+
+          echo "CONFIG_PACKAGE_kmod-nf-conntrack-netlink=y" >> .config
+          echo "# CONFIG_PACKAGE_dnsmasq is not set" >> .config
+
+          make defconfig
+
+          UD="files/etc/uci-defaults/99-custom-init"
+          mkdir -p "$(dirname $UD)"
+          cat > "$UD" <<'EOF'
+#!/bin/sh
+# sqm-npu
+uci set sqm-npu.wan.enabled='1'
+uci set sqm-npu.wan.upload='95000'
+uci set sqm-npu.wan.download='0'
+uci set sqm-npu.wan.profile='smart'
+uci set sqm-npu.wan.sensitivity='medium'
+uci set sqm-npu.wan.obs_pkts='32'
+uci set sqm-npu.wan.udp_game_max_pps='450'
+uci set sqm-npu.wan.ack_demote_ratio='20'
+uci set sqm-npu.wan.ds_bt_mode='auto'
+uci set sqm-npu.wan.ds_bt_percent='65'
+uci set sqm-npu.wan.ds_bulk_percent='85'
+uci set sqm-npu.wan.elephant_mb='16'
+uci set sqm-npu.wan.port_ttl='600'
+uci set sqm-npu.wan.p2p_ttl='180'
+uci set sqm-npu.wan.trust_dscp='1'
+uci set sqm-npu.wan.q0_cap_percent='25'
+uci set sqm-npu.wan.wan_weights='262143 131072 65536 16384 16384 8192 3072 1536'
+uci set sqm-npu.wan.strict_q0='1'
+uci set sqm-npu.wan.enable_oaf_sigs='__OAF_VAL__'
+
+# upnp
+uci set upnpd.config.enabled='1'
+uci set upnpd.config.enable_natpmp='1'
+uci set upnpd.config.enable_upnp='1'
+uci set upnpd.config.secure_mode='1'
+uci set upnpd.config.log_output='0'
+uci set upnpd.config.download='768000'
+uci set upnpd.config.upload='6000'
+uci set upnpd.config.internal_iface='lan'
+uci set upnpd.config.external_iface='wan'
+uci set upnpd.config.port='5000'
+uci set upnpd.config.igdv1='1'
+
+# uhttpd
+uci set uhttpd.main.redirect_https='0'
+uci set uhttpd.main.max_connections='100'
+
+# argon 默认主题
+uci set luci.main.mediaurlbase='/luci-static/argon'
+
+uci commit
+EOF
+          sed -i "s|__OAF_VAL__|$OAF_Y|" "$UD"
+          chmod +x "$UD"
+
+          echo "== 生效机型 =="
+          grep -E '^CONFIG_TARGET_zte_zx279133_DEVICE_[A-Za-z0-9_-]+=y' .config
+
+          MISSING=""
+          for p in "${PKGS[@]}"; do
+            p="$(echo "$p" | tr -d '[:space:]')"
+            [ -z "$p" ] && continue
+            grep -q "^CONFIG_PACKAGE_${p}=y" .config || MISSING="${MISSING} ${p}"
+          done
+          if [ -n "${MISSING}" ]; then
+            echo "::warning title=部分包未生效::包名不存在或依赖不满足，已被 defconfig 丢弃：${MISSING}"
+          fi
+
+      - name: 预下载源码包
+        working-directory: zwrt
+        run: |
+          set -o pipefail
+          make -j"$(nproc)" download 2>&1 | tee download.log || make -j1 download 2>&1 | tee -a download.log
+
+      - name: 编译固件
+        working-directory: zwrt
+        run: |
+          set -o pipefail
+          make -j"$(nproc)" 2>&1 | tee build.log
+
+      - name: 整理固件与插件产物
+        if: success()
+        working-directory: zwrt
+        run: |
+          OUT="$GITHUB_WORKSPACE/firmware"
+          PKG_OUT="$GITHUB_WORKSPACE/packages"
+          mkdir -p "$OUT" "$PKG_OUT"
+
+          cp -v bin/targets/zte/zx279133/*sysupgrade* "$OUT/" 2>/dev/null || true
+          cp -v bin/targets/zte/zx279133/*initramfs* "$OUT/" 2>/dev/null || true
+          cp -v bin/targets/zte/zx279133/sha256sums*   "$OUT/" 2>/dev/null || true
+          cp -v .config "$OUT/config-${DEVICE}.txt"
+
+          find bin/packages -type f \( -name "*.apk" \) | while read -r file; do
+            cp -v "$file" "$PKG_OUT/"
+          done
+          if [ -z "$(ls -A $PKG_OUT)" ]; then
+            echo "::warning::未找到 APK，尝试提取 IPK"
+            find bin/packages -type f -name "*.ipk" | while read -r file; do
+              cp -v "$file" "$PKG_OUT/"
+            done
+          fi
+
+          ls -la "$OUT"
+          ls -la "$PKG_OUT"
+
+      - name: 自动发布到 Release
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.CST_DATE }}-build-${{ github.run_id }}
+          name: ZWRT-${{ inputs.device }} | ${{ env.CST_DATE }} | ${{ github.run_id }}
+          body: |
+            🤖 自动化编译 ZWRT 固件
+            🕒 编译日期（北京时间）：${{ env.CST_DATE }}
+            📱 机型：${{ inputs.device }}
+            🧩 插件：${{ inputs.plugins }}
+            🔍 SQM-NPU OAF：${{ inputs.oaf_enable }}
+            🔀 mwan3：${{ inputs.enable_mwan3 }}
+            🆔 编译运行ID：${{ github.run_id }}
+          files: |
+            firmware/*sysupgrade*
+            firmware/*initramfs*
+            firmware/sha256sums*
+            firmware/config-*.txt
+            packages/*
+          draft: false
+          prerelease: false
+
+      - name: 上传到 Actions Artifacts 备份
+        uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: ZWRT-${{ inputs.device }}-${{ github.run_id }}
+          path: |
+            firmware/
+            packages/
+          retention-days: 15
