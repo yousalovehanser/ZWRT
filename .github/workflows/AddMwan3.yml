@@ -1,4 +1,4 @@
-name: 云编译 ZWRT 固件并自动提取 ZTE APK 后一起自动发布
+name: 云编译 ZWRT 固件 内置mwan3 
 
 on:
   workflow_dispatch:
