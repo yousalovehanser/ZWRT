@@ -1,4 +1,4 @@
-name: 云编译 ZWRT 固件带mwan3并自动提取 ZTE APK 后一起自动发布
+name: 云编译 ZWRT 固件并自动提取 ZTE APK 后一起自动发布
 
 on:
   workflow_dispatch:
@@ -27,6 +27,10 @@ on:
         description: '开启 SQM-NPU OAF 特征识别'
         type: boolean
         default: false
+      enable_mwan3:
+        description: '编译 dl12345 版 mwan3'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -49,6 +53,7 @@ jobs:
       PLUGINS: ${{ inputs.plugins }}
       INITRAMFS: ${{ inputs.initramfs }}
       OAF_ENABLE: ${{ inputs.oaf_enable }}
+      ENABLE_MWAN3: ${{ inputs.enable_mwan3 }}
 
     steps:
       - name: 释放磁盘空间
@@ -84,7 +89,6 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-          # 删除 feeds 内官方原版，防止冲突
           rm -rf feeds/packages/net/mwan3
           rm -rf feeds/luci/applications/luci-app-mwan3
 
@@ -145,21 +149,20 @@ jobs:
             echo "CONFIG_PACKAGE_${p}=y" >> .config
           done
 
-          # 开启 dl12345 的 mwan3
-          echo "CONFIG_PACKAGE_mwan3=y" >> .config
-          echo "CONFIG_PACKAGE_luci-app-mwan3=y" >> .config
+          if [ "${ENABLE_MWAN3}" = "true" ]; then
+            echo "CONFIG_PACKAGE_mwan3=y" >> .config
+            echo "CONFIG_PACKAGE_luci-app-mwan3=y" >> .config
+          fi
 
           echo "CONFIG_PACKAGE_kmod-nf-conntrack-netlink=y" >> .config
           echo "# CONFIG_PACKAGE_dnsmasq is not set" >> .config
 
           make defconfig
 
-          # uci-defaults 统一注入配置
           UD="files/etc/uci-defaults/99-custom-init"
           mkdir -p "$(dirname $UD)"
           cat > "$UD" <<'EOF'
 #!/bin/sh
-
 # sqm-npu
 uci set sqm-npu.wan.enabled='1'
 uci set sqm-npu.wan.upload='95000'
@@ -264,11 +267,12 @@ EOF
           tag_name: ${{ env.CST_DATE }}-build-${{ github.run_id }}
           name: ZWRT-${{ inputs.device }} | ${{ env.CST_DATE }} | ${{ github.run_id }}
           body: |
-            🤖 自动化编译 ZWRT 固件（dl12345 mwan3 定制版）
+            🤖 自动化编译 ZWRT 固件
             🕒 编译日期（北京时间）：${{ env.CST_DATE }}
             📱 机型：${{ inputs.device }}
             🧩 插件：${{ inputs.plugins }}
             🔍 SQM-NPU OAF：${{ inputs.oaf_enable }}
+            🔀 mwan3：${{ inputs.enable_mwan3 }}
             🆔 编译运行ID：${{ github.run_id }}
           files: |
             firmware/*sysupgrade*
