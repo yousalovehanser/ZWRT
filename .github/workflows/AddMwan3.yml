@@ -1,4 +1,4 @@
-name: 云编译 ZWRT 固件 内置mwan3 
+name: 云编译 ZWRT 固件 内置mwan3及handoff
 
 on:
   workflow_dispatch:
@@ -18,11 +18,8 @@ on:
         description: '插件包名（逗号分隔）'
         type: string
         required: false
-        # 在这里去掉了 luci-theme-bootstrap 和 luci-theme-material
-        # 要什么插件就在这里增删（逗号分隔，不要空格）。
-        # 列表里出现 mwan3 / luci-app-mwan3 时，会自动拉取 dl12345 的源码并注入；
-        # 删掉它们就不会去克隆，也不占编译时间。
-        default: 'luci-app-zte-iptv,luci-app-prism,luci-app-fwupdate,luci-theme-argon,luci-app-argon-config,luci-i18n-argon-config-zh-cn,luci-theme-vantage,luci-app-vantage,luci-app-vantage-traffic,luci-i18n-vantage-zh-cn,luci-i18n-vantage-theme-zh-cn,luci-i18n-vantage-traffic-zh-cn,luci-compat,miniupnpd-nftables,luci-app-upnp,luci-i18n-upnp-zh-cn,luci-app-uhttpd,luci-i18n-uhttpd-zh-cn,wget-ssl,dnsmasq-full,mwan3,luci-app-mwan3,luci-i18n-mwan3-zh-cn'
+        # 已在此处内置 handoff 及相关依赖
+        default: 'luci-app-zte-iptv,luci-app-prism,luci-app-fwupdate,luci-theme-argon,luci-app-argon-config,luci-i18n-argon-config-zh-cn,luci-theme-vantage,luci-app-vantage,luci-app-vantage-traffic,luci-i18n-vantage-zh-cn,luci-i18n-vantage-theme-zh-cn,luci-i18n-vantage-traffic-zh-cn,luci-compat,miniupnpd-nftables,luci-app-upnp,luci-i18n-upnp-zh-cn,luci-app-uhttpd,luci-i18n-uhttpd-zh-cn,wget-ssl,dnsmasq-full,mwan3,luci-app-mwan3,luci-i18n-mwan3-zh-cn,luci-app-handoff,luci-i18n-handoff-zh-cn'
       initramfs:
         description: '生成 initramfs'
         type: boolean
@@ -102,9 +99,6 @@ jobs:
       # ============================================================
       # mwan3（可选）：plugins 列表里出现 mwan3 就自动替换 feeds 自带版本，
       # 没写就不执行本步骤，零额外耗时。
-      # 注意路径：luci-app-mwan3 的 Makefile 用 `include ../../luci.mk`，
-      # 只有放在 feeds/luci/applications/ 下才能解析到 feeds/luci/luci.mk
-      # 本步骤失败只告警，不中断整个编译（MWAN3_AVAILABLE=false 会在后面跳过注入）
       # ============================================================
       - name: 拉取 mwan3 与 luci-app-mwan3（可选）
         if: contains(inputs.plugins, 'mwan3')
@@ -140,6 +134,25 @@ jobs:
           grep -E '^(PKG_NAME|PKG_VERSION|PKG_RELEASE):' feeds/packages/net/mwan3/Makefile || true
           echo "=== luci-app-mwan3 结构 ==="
           ls -la feeds/luci/applications/luci-app-mwan3/ || true
+
+      # ============================================================
+      # handoff 源码拉取（由 plugins 列表决定）
+      # ============================================================
+      - name: 拉取 luci-app-handoff 源码
+        if: contains(inputs.plugins, 'handoff')
+        working-directory: zwrt
+        run: |
+          set -uo pipefail
+          echo "开始拉取 handoff 源码..."
+          rm -rf package/luci-app-handoff
+          
+          # 从原作者仓库拉取，通常包含 luci-app 与 i18n 包
+          if git clone --depth=1 https://github.com/r1172464137/luci-app-handoff.git package/luci-app-handoff; then
+            echo "handoff 源码拉取成功"
+          else
+            echo "::warning::handoff 源码拉取失败，请检查仓库地址"
+            exit 1
+          fi
 
       - name: feeds install
         working-directory: zwrt
@@ -185,13 +198,17 @@ jobs:
           echo "CONFIG_PACKAGE_luci-i18n-vantage-theme-zh-cn=y" >> .config
           echo "CONFIG_PACKAGE_luci-i18n-vantage-traffic-zh-cn=y" >> .config
           
-          # === mwan3 多拨负载均衡（由 plugins 列表决定，源码缺失时自动跳过）===
-          # 包名已在上面按插件列表注入，这里只补 mwan3 3.6.x 必需的 nft/ucode 运行时
+          # === mwan3 多拨负载均衡运行时依赖 ===
           if echo ",${PLUGINS:-}," | grep -q "mwan3" && [ "${MWAN3_AVAILABLE:-true}" != "false" ]; then
             echo "CONFIG_PACKAGE_kmod-nft-core=y" >> .config
             echo "CONFIG_PACKAGE_nftables-json=y" >> .config
             echo "CONFIG_PACKAGE_rpcd-mod-ucode=y" >> .config
             echo "CONFIG_PACKAGE_ip-full=y" >> .config
+          fi
+
+          # === handoff 运行时依赖注入 ===
+          if echo ",${PLUGINS:-}," | grep -q "handoff"; then
+            echo "CONFIG_PACKAGE_luci-compat=y" >> .config
           fi
 
           # SQM-NPU
@@ -289,11 +306,18 @@ jobs:
             echo "::warning title=部分包未生效::包名不存在或依赖不满足，已被 defconfig 丢弃：${MISSING}"
           fi
 
-          # mwan3 生效性检查（只在插件列表里写了 mwan3 时才检查）
+          # mwan3 & handoff 生效性检查
           if echo ",${PLUGINS:-}," | grep -q "mwan3" && [ "${MWAN3_AVAILABLE:-true}" != "false" ]; then
             for p in mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn; do
               grep -q "^CONFIG_PACKAGE_${p}=y" .config \
                 || echo "::warning title=mwan3 未完全生效::${p} 未被选中，可能依赖不满足"
+            done
+          fi
+          
+          if echo ",${PLUGINS:-}," | grep -q "handoff"; then
+            for p in luci-app-handoff luci-i18n-handoff-zh-cn; do
+              grep -q "^CONFIG_PACKAGE_${p}=y" .config \
+                || echo "::warning title=handoff 未完全生效::${p} 未被选中，可能依赖不满足"
             done
           fi
 
@@ -324,12 +348,10 @@ jobs:
           cp -v .config "$OUT/config-${DEVICE}.txt"
           
           echo "==== 2. 提取 ZTE 相关软件包 ===="
-          # 搜索带 zte 的 apk
           find bin/packages -type f -name "*zte*.apk" | while read -r file; do
             echo "提取: $file"
             cp -v "$file" "$PKG_OUT/"
           done
-          # 搜索 package/zte 目录下编译出来的 apk
           if [ -d "package/zte" ]; then
             for pkg_dir in package/zte/*; do
               if [ -d "$pkg_dir" ]; then
@@ -342,7 +364,7 @@ jobs:
             done
           fi
 
-          echo "==== 3. 提取 mwan3 相关软件包（插件列表含 mwan3 时）===="
+          echo "==== 3. 提取 mwan3 & handoff 相关软件包 ===="
           if echo ",${PLUGINS:-}," | grep -q "mwan3"; then
             find bin/packages -type f \( -name "mwan3-*.apk" -o -name "luci-app-mwan3-*.apk" -o -name "luci-i18n-mwan3-*.apk" \) | while read -r file; do
               echo "提取: $file"
@@ -350,7 +372,13 @@ jobs:
             done
           fi
           
-          # 兜底检查：如果是旧版源码，提取 ipk
+          if echo ",${PLUGINS:-}," | grep -q "handoff"; then
+            find bin/packages -type f \( -name "luci-app-handoff*.apk" -o -name "luci-i18n-handoff*.apk" \) | while read -r file; do
+              echo "提取: $file"
+              cp -v "$file" "$PKG_OUT/"
+            done
+          fi
+          
           if [ -z "$(ls -A $PKG_OUT)" ]; then
             echo "::warning::未找到 APK 产物，尝试提取 IPK..."
             find bin/packages -type f -name "*zte*.ipk" -o -name "sqm-npu-policy*.ipk" | while read -r file; do
