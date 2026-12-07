@@ -18,8 +18,8 @@ on:
         description: '插件包名（逗号分隔）'
         type: string
         required: false
-        # 已在此处内置 handoff 及相关依赖
-        default: 'luci-app-zte-iptv,luci-app-prism,luci-app-fwupdate,luci-theme-argon,luci-app-argon-config,luci-i18n-argon-config-zh-cn,luci-theme-vantage,luci-app-vantage,luci-app-vantage-traffic,luci-i18n-vantage-zh-cn,luci-i18n-vantage-theme-zh-cn,luci-i18n-vantage-traffic-zh-cn,luci-compat,miniupnpd-nftables,luci-app-upnp,luci-i18n-upnp-zh-cn,luci-app-uhttpd,luci-i18n-uhttpd-zh-cn,wget-ssl,dnsmasq-full,mwan3,luci-app-mwan3,luci-i18n-mwan3-zh-cn,luci-app-handoff,luci-i18n-handoff-zh-cn'
+        # 已在此处内置 handoff 及相关依赖，并加入了 libstdcpp
+        default: 'libstdcpp,luci-app-zte-iptv,luci-app-prism,luci-app-fwupdate,luci-theme-argon,luci-app-argon-config,luci-i18n-argon-config-zh-cn,luci-theme-vantage,luci-app-vantage,luci-app-vantage-traffic,luci-i18n-vantage-zh-cn,luci-i18n-vantage-theme-zh-cn,luci-i18n-vantage-traffic-zh-cn,luci-compat,miniupnpd-nftables,luci-app-upnp,luci-i18n-upnp-zh-cn,luci-app-uhttpd,luci-i18n-uhttpd-zh-cn,wget-ssl,dnsmasq-full,mwan3,luci-app-mwan3,luci-i18n-mwan3-zh-cn,luci-app-handoff,luci-i18n-handoff-zh-cn'
       initramfs:
         description: '生成 initramfs'
         type: boolean
@@ -96,10 +96,6 @@ jobs:
           echo "=== 检查 Vantage 源码结构 ==="
           ls -la package/luci-theme-vantage/
 
-      # ============================================================
-      # mwan3（可选）：plugins 列表里出现 mwan3 就自动替换 feeds 自带版本，
-      # 没写就不执行本步骤，零额外耗时。
-      # ============================================================
       - name: 拉取 mwan3 与 luci-app-mwan3（可选）
         if: contains(inputs.plugins, 'mwan3')
         working-directory: zwrt
@@ -135,9 +131,6 @@ jobs:
           echo "=== luci-app-mwan3 结构 ==="
           ls -la feeds/luci/applications/luci-app-mwan3/ || true
 
-      # ============================================================
-      # handoff 源码拉取（由 plugins 列表决定）
-      # ============================================================
       - name: 拉取 luci-app-handoff 源码
         if: contains(inputs.plugins, 'handoff')
         working-directory: zwrt
@@ -146,7 +139,6 @@ jobs:
           echo "开始拉取 handoff 源码..."
           rm -rf package/luci-app-handoff
           
-          # 从原作者仓库拉取，通常包含 luci-app 与 i18n 包
           if git clone --depth=1 https://github.com/r1172464137/luci-app-handoff.git package/luci-app-handoff; then
             echo "handoff 源码拉取成功"
           else
@@ -184,6 +176,9 @@ jobs:
             [ -z "$p" ] && continue
             echo "CONFIG_PACKAGE_${p}=y" >> .config
           done
+          
+          # === 强制注入 libstdcpp，确保 C++ 运行库不缺失 ===
+          echo "CONFIG_PACKAGE_libstdcpp=y" >> .config
           
           echo "CONFIG_PACKAGE_kmod-nf-conntrack-netlink=y" >> .config
           echo "# CONFIG_PACKAGE_dnsmasq is not set" >> .config
@@ -364,7 +359,7 @@ jobs:
             done
           fi
 
-          echo "==== 3. 提取 mwan3 & handoff 相关软件包 ===="
+          echo "==== 3. 提取 mwan3 & handoff & libstdcpp 相关软件包 ===="
           if echo ",${PLUGINS:-}," | grep -q "mwan3"; then
             find bin/packages -type f \( -name "mwan3-*.apk" -o -name "luci-app-mwan3-*.apk" -o -name "luci-i18n-mwan3-*.apk" \) | while read -r file; do
               echo "提取: $file"
@@ -378,10 +373,16 @@ jobs:
               cp -v "$file" "$PKG_OUT/"
             done
           fi
+
+          # 提取编译出来的 libstdcpp 包，方便日后离线备份
+          find bin/packages -type f -name "libstdcpp*.apk" | while read -r file; do
+            echo "提取: $file"
+            cp -v "$file" "$PKG_OUT/"
+          done
           
           if [ -z "$(ls -A $PKG_OUT)" ]; then
             echo "::warning::未找到 APK 产物，尝试提取 IPK..."
-            find bin/packages -type f -name "*zte*.ipk" -o -name "sqm-npu-policy*.ipk" | while read -r file; do
+            find bin/packages -type f -name "*zte*.ipk" -o -name "sqm-npu-policy*.ipk" -o -name "libstdcpp*.ipk" | while read -r file; do
               cp -v "$file" "$PKG_OUT/"
             done
           fi
