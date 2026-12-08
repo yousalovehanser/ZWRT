@@ -1,0 +1,465 @@
+name: 云编译 ZWRT 固件 无棱镜（SQM 硬件引擎修复 + mwan3/handoff）
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: '机型'
+        type: choice
+        required: true
+        default: 'star_sg350h'
+        options:
+          - 'zte_zxslc-sr1010'
+          - 'zte_zxslc-sr1010-max'
+          - 'star_sg350h'
+          - 'zte_f7005mv3'
+          - 'zte_g7615'
+      plugins:
+        description: '插件包名（逗号分隔）'
+        type: string
+        required: false
+        # 已在此处内置 handoff 及相关依赖，并加入了 libstdcpp，移除了 luci-app-prism
+        default: 'libstdcpp,luci-app-zte-iptv,luci-app-fwupdate,luci-theme-argon,luci-app-argon-config,luci-i18n-argon-config-zh-cn,luci-theme-vantage,luci-app-vantage,luci-app-vantage-traffic,luci-i18n-vantage-zh-cn,luci-i18n-vantage-theme-zh-cn,luci-i18n-vantage-traffic-zh-cn,luci-compat,miniupnpd-nftables,luci-app-upnp,luci-i18n-upnp-zh-cn,luci-app-uhttpd,luci-i18n-uhttpd-zh-cn,wget-ssl,dnsmasq-full,mwan3,luci-app-mwan3,luci-i18n-mwan3-zh-cn,luci-app-handoff,luci-i18n-handoff-zh-cn'
+      initramfs:
+        description: '生成 initramfs'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: zwrt-build-${{ github.ref }}-${{ inputs.device }}
+  cancel-in-progress: false
+
+env:
+  REPO_URL: https://github.com/fxfall/ZWRT.git
+  REPO_BRANCH: master
+  MWAN3_REPO: https://github.com/dl12345/mwan3.git
+  MWAN3_LUCI_REPO: https://github.com/dl12345/luci-app-mwan3.git
+  MWAN3_BRANCH: openwrt-25.12
+  TZ: Asia/Shanghai
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      DEVICE: ${{ inputs.device }}
+      PLUGINS: ${{ inputs.plugins }}
+      INITRAMFS: ${{ inputs.initramfs }}
+
+    steps:
+      - name: 释放磁盘空间
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /usr/share/swift /opt/ghc || true
+          sudo docker image prune --all --force || true
+          sudo apt-get clean
+          df -h /
+
+      - name: 安装编译依赖
+        run: |
+          sudo apt-get update
+          PKGS="autoconf automake autopoint bash bison build-essential bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk gettext git gperf haveged help2man intltool libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano ninja-build p7zip-full patch pkgconf python3 python3-pip python3-ply python3-setuptools python3-docutils python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd"
+          for p in $PKGS; do
+            sudo apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 || echo "跳过不可用依赖: $p"
+          done
+          gcc --version | head -1
+
+      - name: 克隆 ZWRT 源码
+        run: |
+          git clone --depth 1 --branch "$REPO_BRANCH" "$REPO_URL" zwrt
+          cd zwrt
+          echo "源码提交：$(git log -1 --pretty='%h %s')"
+
+      - name: 获取北京时间(Asia/Shanghai)
+        id: get_cst_date
+        run: |
+          echo "CST_DATE=$(TZ=Asia/Shanghai date +%Y.%m.%d)" >> $GITHUB_ENV
+
+      - name: 更新 feeds
+        working-directory: zwrt
+        run: |
+          ./scripts/feeds update -a
+
+      - name: 拉取 luci-app-argon-config（自带中文翻译源）
+        working-directory: zwrt
+        run: |
+          rm -rf package/luci-app-argon-config
+          git clone --depth=1 https://github.com/jerrykuku/luci-app-argon-config package/luci-app-argon-config
+
+      - name: 克隆 Vantage 主题及仪表盘（包含流量统计插件）
+        working-directory: zwrt
+        run: |
+          rm -rf package/luci-theme-vantage
+          git clone --depth=1 https://github.com/anothaDev/luci-theme-vantage.git package/luci-theme-vantage
+          echo "=== 检查 Vantage 源码结构 ==="
+          ls -la package/luci-theme-vantage/
+
+      - name: 拉取 mwan3 与 luci-app-mwan3（可选）
+        if: contains(inputs.plugins, 'mwan3')
+        working-directory: zwrt
+        run: |
+          set -uo pipefail
+          echo "MWAN3_AVAILABLE=true" >> $GITHUB_ENV
+
+          clone_pkg() {
+            repo="$1"; dest="$2"; name="$3"
+            rm -rf "$dest"
+            mkdir -p "$(dirname "$dest")"
+            if git clone --depth=1 --branch "$MWAN3_BRANCH" "$repo" "$dest" 2>/dev/null; then
+              echo "$name 已拉取（分支 ${MWAN3_BRANCH}）"
+            else
+              echo "::warning::${name} 分支 ${MWAN3_BRANCH} 拉取失败，回退默认分支"
+              rm -rf "$dest"
+              if git clone --depth=1 "$repo" "$dest"; then
+                echo "$name 已拉取（默认分支）"
+              else
+                echo "::warning::${name} 拉取失败，本次跳过 mwan3 内置"
+                echo "MWAN3_AVAILABLE=false" >> $GITHUB_ENV
+                return 1
+              fi
+            fi
+            echo "$name 提交：$(git -C "$dest" log -1 --pretty='%h %s')"
+          }
+
+          clone_pkg "$MWAN3_REPO"      "feeds/packages/net/mwan3"                "mwan3"            || exit 0
+          clone_pkg "$MWAN3_LUCI_REPO" "feeds/luci/applications/luci-app-mwan3"  "luci-app-mwan3"   || exit 0
+
+          echo "=== mwan3 版本 ==="
+          grep -E '^(PKG_NAME|PKG_VERSION|PKG_RELEASE):' feeds/packages/net/mwan3/Makefile || true
+          echo "=== luci-app-mwan3 结构 ==="
+          ls -la feeds/luci/applications/luci-app-mwan3/ || true
+
+      - name: 拉取 luci-app-handoff 源码
+        if: contains(inputs.plugins, 'handoff')
+        working-directory: zwrt
+        run: |
+          set -uo pipefail
+          echo "开始拉取 handoff 源码..."
+          rm -rf package/luci-app-handoff
+          
+          if git clone --depth=1 https://github.com/r1172464137/luci-app-handoff.git package/luci-app-handoff; then
+            echo "handoff 源码拉取成功"
+          else
+            echo "::warning::handoff 源码拉取失败，请检查仓库地址"
+            exit 1
+          fi
+
+      - name: feeds install
+        working-directory: zwrt
+        run: |
+          ./scripts/feeds install -a
+
+      - name: 生成配置与注入
+        working-directory: zwrt
+        run: |
+          set -euo pipefail
+
+          case "$DEVICE" in
+            zte_zxslc-sr1010|zte_zxslc-sr1010-max|star_sg350h|zte_f7005mv3|zte_g7615) ;;
+            *) echo "::error::未知机型: $DEVICE"; exit 1 ;;
+          esac
+
+          if [ "${INITRAMFS}" = "true" ]; then INIT_Y=y; else INIT_Y=n; fi
+
+          {
+            echo "CONFIG_TARGET_zte=y"
+            echo "CONFIG_TARGET_zte_zx279133=y"
+            echo "CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y"
+            echo "CONFIG_TARGET_ROOTFS_INITRAMFS=${INIT_Y}"
+          } > .config
+
+          IFS=',' read -r -a PKGS <<< "${PLUGINS:-}"
+          for p in "${PKGS[@]}"; do
+            p="$(echo "$p" | tr -d '[:space:]')"
+            [ -z "$p" ] && continue
+            echo "CONFIG_PACKAGE_${p}=y" >> .config
+          done
+          
+          # === 强制注入 libstdcpp，确保 C++ 运行库不缺失 ===
+          echo "CONFIG_PACKAGE_libstdcpp=y" >> .config
+          
+          echo "CONFIG_PACKAGE_kmod-nf-conntrack-netlink=y" >> .config
+          echo "# CONFIG_PACKAGE_dnsmasq is not set" >> .config
+          
+          # === 加入 Vantage 主题、仪表盘及流量统计 ===
+          echo "CONFIG_PACKAGE_luci-theme-vantage=y" >> .config
+          echo "CONFIG_PACKAGE_luci-app-vantage=y" >> .config
+          echo "CONFIG_PACKAGE_luci-app-vantage-traffic=y" >> .config
+          
+          # === 加入 Vantage 的中文翻译包 ===
+          echo "CONFIG_PACKAGE_luci-i18n-vantage-zh-cn=y" >> .config
+          echo "CONFIG_PACKAGE_luci-i18n-vantage-theme-zh-cn=y" >> .config
+          echo "CONFIG_PACKAGE_luci-i18n-vantage-traffic-zh-cn=y" >> .config
+          
+          # === mwan3 多拨负载均衡运行时依赖 ===
+          if echo ",${PLUGINS:-}," | grep -q "mwan3" && [ "${MWAN3_AVAILABLE:-true}" != "false" ]; then
+            echo "CONFIG_PACKAGE_kmod-nft-core=y" >> .config
+            echo "CONFIG_PACKAGE_nftables-json=y" >> .config
+            echo "CONFIG_PACKAGE_rpcd-mod-ucode=y" >> .config
+            echo "CONFIG_PACKAGE_ip-full=y" >> .config
+          fi
+
+          # === handoff 运行时依赖注入 ===
+          if echo ",${PLUGINS:-}," | grep -q "handoff"; then
+            echo "CONFIG_PACKAGE_luci-compat=y" >> .config
+          fi
+
+          # SQM-NPU
+          SQM_CONF_DIR="package/zte/sqm-npu-policy/files"
+          mkdir -p "$SQM_CONF_DIR/etc/config" "$SQM_CONF_DIR/etc/sqm-npu"
+          echo "config wan 'wan'" > "$SQM_CONF_DIR/etc/config/sqm-npu"
+          echo "option enabled '1'" >> "$SQM_CONF_DIR/etc/config/sqm-npu"
+          echo "option upload '95000'" >> "$SQM_CONF_DIR/etc/config/sqm-npu"
+          echo "option download '0'" >> "$SQM_CONF_DIR/etc/config/sqm-npu"
+          echo "option profile 'smart'" >> "$SQM_CONF_DIR/etc/config/sqm-npu"
+          echo "option sensitivity 'medium'" >> "$SQM_CONF_DIR/etc/config/sqm-npu"
+          echo "option obs_pkts '32'" >> "$SQM_CONF_DIR/etc/config/sqm-npu"
+          echo "option udp_game_max_pps '450'" >> "$SQM_CONF_DIR/etc/config/sqm-npu"
+          echo "option ack_demote_ratio '20'" >> "$SQM_CONF_DIR/etc/config/sqm-npu"
+          echo "option ds_bt_mode 'auto'" >> "$SQM_CONF_DIR/etc/config/sqm-npu"
+          echo "option ds_bt_percent '65'" >> "$SQM_CONF_DIR/etc/config/sqm-npu"
+          echo "option ds_bulk_percent '85'" >> "$SQM_CONF_DIR/etc/config/sqm-npu"
+          echo "option elephant_mb '16'" >> "$SQM_CONF_DIR/etc/config/sqm-npu"
+          echo "option port_ttl '600'" >> "$SQM_CONF_DIR/etc/config/sqm-npu"
+          echo "option p2p_ttl '180'" >> "$SQM_CONF_DIR/etc/config/sqm-npu"
+          echo "option trust_dscp '1'" >> "$SQM_CONF_DIR/etc/config/sqm-npu"
+          echo "option q0_cap_percent '25'" >> "$SQM_CONF_DIR/etc/config/sqm-npu"
+          echo "option wan_weights '262143 131072 65536 16384 16384 8192 3072 1536'" >> "$SQM_CONF_DIR/etc/config/sqm-npu"
+          echo "option strict_q0 '1'" >> "$SQM_CONF_DIR/etc/config/sqm-npu"
+          echo "option enable_oaf_sigs '0'" >> "$SQM_CONF_DIR/etc/config/sqm-npu"
+          echo "# Custom OAF Rules Disabled" > "$SQM_CONF_DIR/etc/sqm-npu/custom_oaf.cfg"
+          
+          # UPnP
+          UPNP_FILE="package/network/services/miniupnpd/files/upnpd.config"
+          mkdir -p "package/network/services/miniupnpd/files"
+          echo "config upnpd 'config'" > "$UPNP_FILE"
+          echo "option enabled '1'" >> "$UPNP_FILE"
+          echo "option enable_natpmp '1'" >> "$UPNP_FILE"
+          echo "option enable_upnp '1'" >> "$UPNP_FILE"
+          echo "option secure_mode '1'" >> "$UPNP_FILE"
+          echo "option log_output '0'" >> "$UPNP_FILE"
+          echo "option download '768000'" >> "$UPNP_FILE"
+          echo "option upload '6000'" >> "$UPNP_FILE"
+          echo "option internal_iface 'lan'" >> "$UPNP_FILE"
+          echo "option external_iface 'wan'" >> "$UPNP_FILE"
+          echo "option port '5000'" >> "$UPNP_FILE"
+          echo "option upnp_lease_file '/var/run/miniupnpd.leases'" >> "$UPNP_FILE"
+          echo "option igdv1 '1'" >> "$UPNP_FILE"
+          
+          # uhttpd
+          HTTPD_FILE="package/network/services/uhttpd/files/uhttpd.config"
+          mkdir -p "package/network/services/uhttpd/files"
+          echo "config uhttpd 'main'" > "$HTTPD_FILE"
+          echo "list listen_http '0.0.0.0:80'" >> "$HTTPD_FILE"
+          echo "list listen_http '[::]:80'" >> "$HTTPD_FILE"
+          echo "list listen_https '0.0.0.0:443'" >> "$HTTPD_FILE"
+          echo "list listen_https '[::]:443'" >> "$HTTPD_FILE"
+          echo "option redirect_https '0'" >> "$HTTPD_FILE"
+          echo "option home '/www'" >> "$HTTPD_FILE"
+          echo "option rfc1918_filter '1'" >> "$HTTPD_FILE"
+          echo "option max_requests '3'" >> "$HTTPD_FILE"
+          echo "option max_connections '100'" >> "$HTTPD_FILE"
+          echo "option cert '/etc/uhttpd.crt'" >> "$HTTPD_FILE"
+          echo "option key '/etc/uhttpd.key'" >> "$HTTPD_FILE"
+          echo "option cgi_prefix '/cgi-bin'" >> "$HTTPD_FILE"
+          echo "list lua_prefix '/cgi-bin/luci=/usr/lib/lua/luci/sgi/uhttpd.lua'" >> "$HTTPD_FILE"
+          echo "option script_timeout '60'" >> "$HTTPD_FILE"
+          echo "option network_timeout '30'" >> "$HTTPD_FILE"
+          echo "option http_keepalive '20'" >> "$HTTPD_FILE"
+          echo "option tcp_keepalive '1'" >> "$HTTPD_FILE"
+          echo "option ubus_prefix '/ubus'" >> "$HTTPD_FILE"
+          echo "option index_page 'cgi-bin/luci'" >> "$HTTPD_FILE"
+          echo "option no_dirlists '1'" >> "$HTTPD_FILE"
+          
+          # Argon 默认主题 uci-defaults
+          ARGON_FILE="package/luci-app-argon-config/root/etc/uci-defaults/99_argon_default"
+          mkdir -p "package/luci-app-argon-config/root/etc/uci-defaults"
+          echo "#!/bin/sh" > "$ARGON_FILE"
+          echo "uci set luci.main.mediaurlbase='/luci-static/argon'" >> "$ARGON_FILE"
+          echo "uci commit luci" >> "$ARGON_FILE"
+          echo "exit 0" >> "$ARGON_FILE"
+          chmod +x "$ARGON_FILE"
+
+          # ===== SQM 硬件引擎修复：给 npu 注入 experimental_sqm=1 =====
+          # 原始 zte.mk 只给 npu 传了 vlan_offload，experimental_sqm 默认为 N，
+          # 于是 sqm-npu-ctl 打开硬件 QoS 时 ioctl 返回 EIO：
+          #   sqm-npu-ctl: enable qos flags failed: I/O error
+          # 该参数只能在 npu 加载那一刻生效：运行时写 sysfs 会被驱动拒绝(Runtime EIO)，
+          # 运行时 rmmod 重载会触发 __netif_napi_del_locked 告警且引擎几秒内被清空，
+          # 所以必须打进固件的 /etc/modules.d/30-zte-npu。
+          NPU_MK="package/kernel/linux/modules/zte.mk"
+          [ -f "$NPU_MK" ] || { echo "::error::未找到 $NPU_MK，源码结构可能已变更"; exit 1; }
+          if grep -q 'experimental_sqm=1' "$NPU_MK"; then
+            echo "zte.mk 已包含 experimental_sqm=1，跳过"
+          else
+            sed -i '/^[[:space:]]*MODPARAMS\.npu:=/ s|$| experimental_sqm=1|' "$NPU_MK"
+          fi
+          echo "== 打补丁后的 MODPARAMS.npu =="
+          grep -n 'MODPARAMS\.npu' "$NPU_MK"
+          grep -q 'experimental_sqm=1' "$NPU_MK" \
+            || { echo "::error::experimental_sqm 注入失败，固件仍会有 SQM 报错"; exit 1; }
+
+          # 双保险：files 覆盖层（镜像组装最后写入，优先于软件包自带同名文件）
+          mkdir -p files/etc/modules.d
+          printf 'npu vlan_offload=1 experimental_sqm=1\n' > files/etc/modules.d/30-zte-npu
+          echo "files 覆盖层: $(cat files/etc/modules.d/30-zte-npu)"
+
+          make defconfig
+
+          echo "== 生效的机型 =="
+          grep -E '^CONFIG_TARGET_zte_zx279133_DEVICE_[A-Za-z0-9_-]+=y' .config
+
+          echo "== 生效的包（截断展示）=="
+          grep -E '^CONFIG_PACKAGE_[A-Za-z0-9._-]+=y' .config | sed 's/^CONFIG_PACKAGE_//; s/=y$//' | sort | tr '\n' ' ' | cut -c1-1500
+          echo
+
+          MISSING=""
+          for p in "${PKGS[@]}"; do
+            p="$(echo "$p" | tr -d '[:space:]')"
+            [ -z "$p" ] && continue
+            grep -q "^CONFIG_PACKAGE_${p}=y" .config || MISSING="${MISSING} ${p}"
+          done
+          if [ -n "${MISSING}" ]; then
+            echo "::warning title=部分包未生效::包名不存在或依赖不满足，已被 defconfig 丢弃：${MISSING}"
+          fi
+
+          # mwan3 & handoff 生效性检查
+          if echo ",${PLUGINS:-}," | grep -q "mwan3" && [ "${MWAN3_AVAILABLE:-true}" != "false" ]; then
+            for p in mwan3 luci-app-mwan3 luci-i18n-mwan3-zh-cn; do
+              grep -q "^CONFIG_PACKAGE_${p}=y" .config \
+                || echo "::warning title=mwan3 未完全生效::${p} 未被选中，可能依赖不满足"
+            done
+          fi
+          
+          if echo ",${PLUGINS:-}," | grep -q "handoff"; then
+            for p in luci-app-handoff luci-i18n-handoff-zh-cn; do
+              grep -q "^CONFIG_PACKAGE_${p}=y" .config \
+                || echo "::warning title=handoff 未完全生效::${p} 未被选中，可能依赖不满足"
+            done
+          fi
+
+      - name: 预下载源码包
+        working-directory: zwrt
+        run: |
+          set -o pipefail
+          make -j"$(nproc)" download 2>&1 | tee download.log || make -j1 download 2>&1 | tee -a download.log
+
+      - name: 编译固件
+        working-directory: zwrt
+        run: |
+          set -o pipefail
+          make -j"$(nproc)" 2>&1 | tee build.log
+
+      - name: 校验 SQM 引擎参数已进入固件
+        working-directory: zwrt
+        run: |
+          set -euo pipefail
+          ROOT="$(ls -d build_dir/target-*/root-* 2>/dev/null | head -1 || true)"
+          if [ -z "$ROOT" ]; then
+            echo "::error::未找到 rootfs 暂存目录，无法校验"
+            exit 1
+          fi
+          F="$ROOT/etc/modules.d/30-zte-npu"
+          echo "== $F =="
+          cat "$F" || { echo "::error::固件内缺少 $F"; exit 1; }
+          grep -q 'experimental_sqm=1' "$F" \
+            || { echo "::error::30-zte-npu 缺少 experimental_sqm=1，刷入后 SQM 仍会报 I/O error"; exit 1; }
+          echo "OK: experimental_sqm=1 已写入固件"
+
+      - name: 整理固件与 ZTE 插件产物
+        if: success()
+        working-directory: zwrt
+        run: |
+          OUT="$GITHUB_WORKSPACE/firmware"
+          PKG_OUT="$GITHUB_WORKSPACE/packages"
+          mkdir -p "$OUT" "$PKG_OUT"
+          
+          echo "==== 1. 复制固件产物 ===="
+          cp -v bin/targets/zte/zx279133/*sysupgrade* "$OUT/" 2>/dev/null || true
+          cp -v bin/targets/zte/zx279133/*initramfs* "$OUT/" 2>/dev/null || true
+          cp -v bin/targets/zte/zx279133/sha256sums*   "$OUT/" 2>/dev/null || true
+          cp -v .config "$OUT/config-${DEVICE}.txt"
+          
+          echo "==== 2. 提取 ZTE 相关软件包 ===="
+          find bin/packages -type f -name "*zte*.apk" | while read -r file; do
+            echo "提取: $file"
+            cp -v "$file" "$PKG_OUT/"
+          done
+          if [ -d "package/zte" ]; then
+            for pkg_dir in package/zte/*; do
+              if [ -d "$pkg_dir" ]; then
+                pkg_name=$(basename "$pkg_dir")
+                find bin/packages -type f -name "*${pkg_name}*.apk" | while read -r file; do
+                  echo "提取: $file"
+                  cp -v "$file" "$PKG_OUT/"
+                done
+              fi
+            done
+          fi
+
+          echo "==== 3. 提取 mwan3 & handoff & libstdcpp 相关软件包 ===="
+          if echo ",${PLUGINS:-}," | grep -q "mwan3"; then
+            find bin/packages -type f \( -name "mwan3-*.apk" -o -name "luci-app-mwan3-*.apk" -o -name "luci-i18n-mwan3-*.apk" \) | while read -r file; do
+              echo "提取: $file"
+              cp -v "$file" "$PKG_OUT/"
+            done
+          fi
+          
+          if echo ",${PLUGINS:-}," | grep -q "handoff"; then
+            find bin/packages -type f \( -name "luci-app-handoff*.apk" -o -name "luci-i18n-handoff*.apk" \) | while read -r file; do
+              echo "提取: $file"
+              cp -v "$file" "$PKG_OUT/"
+            done
+          fi
+
+          # 提取编译出来的 libstdcpp 包，方便日后离线备份
+          find bin/packages -type f -name "libstdcpp*.apk" | while read -r file; do
+            echo "提取: $file"
+            cp -v "$file" "$PKG_OUT/"
+          done
+          
+          if [ -z "$(ls -A $PKG_OUT)" ]; then
+            echo "::warning::未找到 APK 产物，尝试提取 IPK..."
+            find bin/packages -type f -name "*zte*.ipk" -o -name "sqm-npu-policy*.ipk" -o -name "libstdcpp*.ipk" | while read -r file; do
+              cp -v "$file" "$PKG_OUT/"
+            done
+          fi
+
+          echo "==== 最终固件目录 ===="
+          ls -la "$OUT"
+          echo "==== 最终软件包目录 ===="
+          ls -la "$PKG_OUT"
+
+      - name: 自动发布到 Release
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.CST_DATE }}-build-${{ github.run_id }}
+          name: ZWRT-${{ inputs.device }} | ${{ env.CST_DATE }} | ${{ github.run_id }}
+          body: |
+            🤖 自动化编译 ZWRT 固件并提取 ZTE 插件包
+            🕒 编译日期（北京时间）：${{ env.CST_DATE }}
+            📱 机型：${{ inputs.device }}
+            🧩 插件：${{ inputs.plugins }}
+            🆔 编译运行ID：${{ github.run_id }}
+            🔧 已修复：kmod-zte-npu 注入 experimental_sqm=1（硬件 SQM 引擎）
+          files: |
+            firmware/*sysupgrade*
+            firmware/*initramfs*
+            firmware/sha256sums*
+            firmware/config-*.txt
+            packages/*
+          draft: false
+          prerelease: false
+
+      - name: 上传到 Actions Artifacts 备份
+        uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: ZWRT-${{ inputs.device }}-${{ github.run_id }}
+          path: |
+            firmware/
+            packages/
+          retention-days: 15
