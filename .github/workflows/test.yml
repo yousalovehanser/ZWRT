@@ -19,7 +19,7 @@ on:
         type: string
         required: false
         # 已在此处内置 handoff 及相关依赖，并加入了 libstdcpp
-        default: 'libstdcpp,dnsmasq-full,luci-app-prism,luci-app-fwupdate'
+        default: 'libstdcpp,dnsmasq-full,luci-app-fwupdate'
       initramfs:
         description: '生成 initramfs'
         type: boolean
