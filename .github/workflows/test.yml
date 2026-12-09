@@ -411,6 +411,14 @@ jobs:
           printf 'npu vlan_offload=1 experimental_sqm=1\n' > files/etc/modules.d/30-zte-npu
           echo "files 覆盖层: $(cat files/etc/modules.d/30-zte-npu)"
 
+          # === 内核 TLS 设备卸载框架（开 CONFIG_TLS_DEVICE，给 tls_dev_ops 铺路）===
+          # 只开框架：没有网卡 tls_dev_ops 时不改变现有 kTLS 行为；驱动侧接线另做。
+          KCFG=target/linux/zte/zx279133/config-7.3
+          [ -f "$KCFG" ] || { echo "::error::未找到内核配置 $KCFG"; exit 1; }
+          grep -q '^CONFIG_TLS=y$' "$KCFG" || echo 'CONFIG_TLS=y' >> "$KCFG"
+          grep -q '^CONFIG_TLS_DEVICE=' "$KCFG" || echo 'CONFIG_TLS_DEVICE=y' >> "$KCFG"
+          grep -n '^CONFIG_TLS' "$KCFG"
+
           make defconfig
 
           echo "== 生效的机型 =="
@@ -472,6 +480,18 @@ jobs:
           grep -q 'experimental_sqm=1' "$F" \
             || { echo "::error::30-zte-npu 缺少 experimental_sqm=1，刷入后 SQM 仍会报 I/O error"; exit 1; }
           echo "OK: experimental_sqm=1 已写入固件"
+
+          echo "== 内核 TLS 设备框架（构建期内核 .config）=="
+          KC="$(ls build_dir/target-*/linux-*/linux-*/.config 2>/dev/null | head -1 || true)"
+          if [ -z "$KC" ]; then
+            echo "::warning::未找到构建期内核 .config，跳过 CONFIG_TLS_DEVICE 校验"
+          else
+            echo "内核配置: $KC"
+            grep -E '^#? ?CONFIG_TLS' "$KC" || true
+            grep -q '^CONFIG_TLS_DEVICE=y$' "$KC" \
+              || { echo "::error::内核 .config 里 CONFIG_TLS_DEVICE 未生效（依赖不满足被丢弃）"; exit 1; }
+            echo "OK: CONFIG_TLS_DEVICE=y 已进入内核"
+          fi
 
           echo "== 258 补丁生效性（已打补丁的内核源码）=="
           K="$(ls build_dir/target-*/linux-*/drivers/crypto/zte/zx279133-ipsec.c 2>/dev/null | head -1 || true)"
