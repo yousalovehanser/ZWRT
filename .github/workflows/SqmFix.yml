@@ -25,7 +25,7 @@ on:
         type: boolean
         default: true
       note_zh:
-        description: '手动指定本次源码变更的中文说明（写进 Release；留空则按提交号自动匹配内置中文说明）'
+        description: '覆盖自动翻译的中文说明（一般不用填；留空则按本次拉到的提交自动翻译）'
         type: string
         required: false
         default: ''
@@ -79,35 +79,43 @@ jobs:
           # depth=1 时 git log 只有一条，补一点历史才能列出「本次拉取的变更」
           git fetch --deepen=9 --quiet || true
 
-          # 提交号 → 中文说明。上游出新提交时在这里补一行，Release 就会自动用它；
-          # 没匹配到的提交保持英文标题，不会把别的提交的中文串上来。
-          cn() {
-            case "$1" in
-              4721ec3) echo "zte-pon：从 0x598d8/0x598dc 读取已烧录的 64 位 SN，并在 pon_status 中暴露，可直接查看光模块序列号（PR #130）" ;;
-              94dc02e) echo "zte-pon-tools：为 f7005tv3 关闭未使用的 USB3，并修正 ZTE TAGH0201 的 LOID 标签（PR #137）" ;;
-              8ebfde8) echo "zte：新增中兴 ZXHN F7005TV3（vid=4）支持（PR #137）" ;;
-              cee0d82) echo "zte：zx279132 修复 G7615 V1 冷启动有线不通，及 PPU SPR 序言（#139）" ;;
-              4a19841) echo "zte-pon：修正 GN28L97 Page 0x80 的实时 DAC 匹配，支持 0x8d 热解锁（#130）" ;;
-              f349a8f) echo "zte：xhci 强制 USB AXI 一致性（0x20022002）、CCI S2 snoop 与 wrapper 位（#104）" ;;
-              8417bf8) echo "zte：zx279133 启用 RTL8221B SerDes，修复 XMAC SOPC 门控与统计（Fixes #105）" ;;
-              6501133) echo "zte-pon：停止 EPON L1/L2 看门狗在暗光纤下的误动作" ;;
-              *) echo "" ;;
-            esac
+          # 英文提交标题 → 中文：每次运行按当时拉到的提交实时翻译，不维护任何映射表
+          # （写死的映射第二天就过期，正是上一版把 #130 的中文贴到 #137 上的原因）。
+          # 两个免费接口依次尝试；都失败就保留英文原文，绝不编造。
+          has_cjk() {
+            printf '%s' "$1" | grep -qP '[\x{4e00}-\x{9fff}]' 2>/dev/null
+          }
+          tr_zh() {
+            local s="$1" out=""
+            has_cjk "$s" && { printf '%s' "$s"; return 0; }
+            out="$(curl -fsS --max-time 10 --get --data-urlencode "q=$s" \
+                   'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t' 2>/dev/null \
+                   | python3 -c 'import sys,json;print("".join(x[0] for x in json.load(sys.stdin)[0] if x and x[0]))' 2>/dev/null)" || out=""
+            if [ -z "$out" ]; then
+              out="$(curl -fsS --max-time 10 --get --data-urlencode "q=$s" \
+                     'https://api.mymemory.translated.net/get?langpair=en|zh-CN' 2>/dev/null \
+                     | python3 -c 'import sys,json;print(json.load(sys.stdin)["responseData"]["translatedText"])' 2>/dev/null)" || out=""
+            fi
+            printf '%s' "$out"
           }
 
           SHA=$(git log -1 --pretty='%h')
           SUBJ=$(git log -1 --pretty='%s')
-          NOTE=$(cn "$SHA")
+          NOTE=$(tr_zh "$SUBJ")
+          [ "$NOTE" = "$SUBJ" ] && NOTE=""
           echo "源码提交：$SHA $SUBJ"
-          [ -n "$NOTE" ] && echo "中文说明：$NOTE" || echo "中文说明：（该提交暂无内置说明，可用 note_zh 输入项补）"
+          echo "中文说明：${NOTE:-（自动翻译不可用，见英文标题）}"
 
-          # 变更列表逐条带中文（匹配到才带）
+          # 变更列表逐条自动翻译；翻译不出就只留英文，不猜
           git log -8 --pretty='%h %s' > /tmp/head8.txt
           : > /tmp/recent.txt
           while read -r h s; do
-            n=$(cn "$h")
-            if [ -n "$n" ]; then echo "- $h $s  —— $n" >> /tmp/recent.txt
-            else echo "- $h $s" >> /tmp/recent.txt; fi
+            zh=$(tr_zh "$s")
+            if [ -n "$zh" ] && [ "$zh" != "$s" ]; then
+              printf -- '- %s %s\n  ↳ %s\n' "$h" "$s" "$zh" >> /tmp/recent.txt
+            else
+              printf -- '- %s %s\n' "$h" "$s" >> /tmp/recent.txt
+            fi
           done < /tmp/head8.txt
 
           {
@@ -538,7 +546,7 @@ jobs:
             🩹 内核补丁：258-crypto-zx279133-sec-batch-db（SEC 整批只敲一次门铃 + 入队/完成时延统计；运行时 db_batch=0 可回退）
 
             📦 源码提交：${{ env.ZWRT_SHA }} ${{ env.ZWRT_SUBJECT }}
-            📝 中文说明：${{ inputs.note_zh || env.ZWRT_NOTE || '（该提交暂无内置中文说明，可用 note_zh 输入项补）' }}
+            📝 中文说明：${{ inputs.note_zh || env.ZWRT_NOTE || '（自动翻译不可用，见英文标题）' }}
 
             📚 本次拉取的源码变更（最近 8 条）：
             ${{ env.ZWRT_RECENT }}
