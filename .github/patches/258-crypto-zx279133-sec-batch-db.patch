@@ -1,6 +1,6 @@
---- a/drivers/crypto/zte/zx279133-ipsec.c
-+++ b/drivers/crypto/zte/zx279133-ipsec.c
-@@ -272,6 +272,17 @@
+--- a/drivers/crypto/zte/zx279133-ipsec.c	2026-12-10 19:36:20.225133272 +0000
++++ b/drivers/crypto/zte/zx279133-ipsec.c	2026-12-10 19:36:20.221133104 +0000
+@@ -285,6 +285,17 @@
  module_param(force_mux_pd0, bool, 0444);
  MODULE_PARM_DESC(force_mux_pd0, "Force userspace /dev/crypto & /dev/zx279133-sec onto shared PD0 1Q-Mux at boot (default: false)");
  
@@ -18,7 +18,7 @@
  enum zx_req_kind {
  	ZX_REQ_SKCIPHER = 0,
  	ZX_REQ_AEAD_AUTHENC,
-@@ -342,6 +353,10 @@
+@@ -355,6 +366,10 @@
  	atomic64_t bytes;
  	atomic64_t errors;
  	atomic64_t fallbacks;
@@ -29,7 +29,7 @@
  };
  
  struct zx_slot_state {
-@@ -364,6 +379,7 @@
+@@ -379,6 +394,7 @@
  	size_t dma_dst_len;
  	enum dma_data_direction dma_src_dir;
  	u8 next_iv[16];
@@ -37,7 +37,7 @@
  	struct completion *kat_done;
  	int *kat_err;
  };
-@@ -553,6 +569,7 @@
+@@ -581,6 +597,7 @@
  	atomic64_t ring_full_cnt;
  	atomic64_t pd1_ring_full_cnt;
  	atomic64_t pd1_enqueued;
@@ -45,15 +45,7 @@
  	atomic64_t pd1_completed;
  	atomic64_t pd1_bytes;
  	atomic64_t pd1_errors;
-@@ -1625,6 +1642,7 @@
- 	if (!ret) {
- 		priv->slots[slot_idx] = *prep;
- 		priv->slots[slot_idx].in_use = true;
-+		priv->slots[slot_idx].t_enq_ns = ktime_get_ns();
- 		ret = zx_ipsec_submit_locked(priv, slot_idx, hw);
- 		if (ret) {
- 			memset(&priv->slots[slot_idx], 0,
-@@ -1664,6 +1682,8 @@
+@@ -2002,6 +2019,8 @@
  				 struct zx_slot_state *st, int hw_err)
  {
  	int err = hw_err;
@@ -62,7 +54,7 @@
  	bool sensitive = (err != 0 || st->dir == 1 ||
  			  st->kind == ZX_REQ_AHASH ||
  			  st->kind == ZX_REQ_RAW_KAT);
-@@ -1768,11 +1788,22 @@
+@@ -2115,11 +2134,22 @@
  	}
  
  	if (st->stat_id < ZX_STAT_MAX) {
@@ -88,16 +80,15 @@
  		}
  	}
  }
-@@ -4884,6 +4915,8 @@
+@@ -5341,6 +5371,7 @@
+ 
+ 	{
+ 		unsigned int q = priv->sec_hw_q;
++		unsigned int enc_pushed = 0, dec_pushed = 0;
+ 
  		spin_lock_irqsave(&priv->pd1_lock, flags);
  		if (unlikely(!priv->sec_dedicated_q))
- 			spin_lock(&priv->fifo0_lock);
-+		unsigned int enc_pushed = 0, dec_pushed = 0;
-+
- 		for (i = 0; i < hw_cnt; i++) {
- 			u32 op_i = hw_indices[i];
- 			u32 pd_phys = (u32)priv->ring_phys +
-@@ -4892,11 +4925,32 @@
+@@ -5353,11 +5384,32 @@
  			if (items[op_i].hw.dir == 0) {
  				writel_relaxed(pd_phys,
  					       priv->fifo_base + ZX_FIFO_PUSH_ENC(q));
@@ -131,7 +122,15 @@
  			}
  		}
  		wmb();
-@@ -8612,9 +8666,10 @@
+@@ -7526,6 +7578,7 @@
+ 	if (!ret) {
+ 		priv->slots[slot_idx] = prep;
+ 		priv->slots[slot_idx].in_use = true;
++		priv->slots[slot_idx].t_enq_ns = ktime_get_ns();
+ 		ret = zx_ipsec_submit_locked(priv, slot_idx, hw);
+ 		if (ret) {
+ 			memset(&priv->slots[slot_idx], 0,
+@@ -9094,9 +9147,10 @@
  			   atomic64_read(&priv->cdev_ops),
  			   atomic64_read(&priv->cdev_bytes),
  			   atomic64_read(&priv->cdev_errors));
@@ -143,7 +142,7 @@
  			   atomic64_read(&priv->pd1_completed),
  			   atomic64_read(&priv->pd1_bytes),
  			   atomic64_read(&priv->pd1_errors));
-@@ -8629,9 +8684,9 @@
+@@ -9111,9 +9165,9 @@
  	seq_printf(s, "  trng_bytes_out : %lld\n\n",
  		   atomic64_read(&priv->trng_bytes));
  
@@ -155,7 +154,7 @@
  	for (i = 0; i < ZX_STAT_MAX; i++) {
  		s64 enq = atomic64_read(&priv->stats[i].enqueued);
  		s64 cmp = atomic64_read(&priv->stats[i].completed);
-@@ -8639,10 +8694,16 @@
+@@ -9121,10 +9175,16 @@
  		s64 err = atomic64_read(&priv->stats[i].errors);
  		s64 fbk = atomic64_read(&priv->stats[i].fallbacks);
  
