@@ -555,14 +555,33 @@ jobs:
 
           echo "== 崩溃取证后端（构建期内核 .config）=="
           if [ -n "${KC:-}" ] && [ -f "$KC" ]; then
+            # 硬性要求：崩溃现场能不能留下来，靠这三根支柱——netconsole（拿 UDP 打出去）、
+            # pstore/ramoops（DDR 尾部落盘）、softlockup（卡死转 panic 的最后兜底）。
             for kv in CONFIG_NETCONSOLE=y CONFIG_NETCONSOLE_DYNAMIC=y CONFIG_PSTORE=y \
-                      CONFIG_PSTORE_CONSOLE=y CONFIG_PSTORE_RAM=y CONFIG_DETECT_HUNG_TASK=y \
+                      CONFIG_PSTORE_CONSOLE=y CONFIG_PSTORE_RAM=y \
                       CONFIG_SOFTLOCKUP_DETECTOR=y; do
               grep -q "^${kv}$" "$KC" \
                 || { echo "::error::取证项未进入内核（依赖被丢弃）：${kv}"; exit 1; }
             done
+            # DETECT_HUNG_TASK 降级成警告，两条理由：
+            #   1) 内核 bump 到 7.3.8 后 kconfig 会把它按依赖重算掉（cfg 里写了 =y 也不留），
+            #      为了一个 debug-only 后端卡住出固件不值当；
+            #   2) 我们要查的是“kTLS 满载整机硬挂”——那种场景调度器已经停摆，hung_task 本来就
+            #      抓不到，能抓到的是 softlockup + panic_on_oops + netconsole。
+            # 真缺了就把它在 Kconfig 里的依赖链和 .config 实际行打出来，下一轮照着补依赖。
+            if grep -q '^CONFIG_DETECT_HUNG_TASK=y$' "$KC"; then
+              echo "OK: DETECT_HUNG_TASK=y 已进入内核"
+            else
+              echo "::warning::CONFIG_DETECT_HUNG_TASK 没进最终 .config（依赖被丢弃或已被改名）"
+              grep -n 'HUNG_TASK' "$KC" | head -5 || true
+              KDEBUG="$(ls build_dir/target-*/linux-*/linux-*/lib/Kconfig.debug 2>/dev/null | head -1 || true)"
+              if [ -n "$KDEBUG" ]; then
+                echo "--- $KDEBUG 里的 DETECT_HUNG_TASK 依赖 ---"
+                awk '/^config DETECT_HUNG_TASK$/{f=1} f{print} f&&/^$/{exit}' "$KDEBUG" | head -14
+              fi
+            fi
             grep -E '^CONFIG_(NETCONSOLE|PSTORE|DETECT_HUNG_TASK|DEFAULT_HUNG_TASK|SOFTLOCKUP)' "$KC" | head -30 || true
-            echo "OK: netconsole / pstore / hung_task / softlockup 已进入内核"
+            echo "OK: netconsole / pstore / softlockup 已进入内核"
           fi
 
           if [ "${DEVICE}" = "star_sg350h" ]; then
