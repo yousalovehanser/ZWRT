@@ -7,8 +7,28 @@
 			"path": "prism/overview"
 		},
 		"depends": {
-			"acl": [ "luci-app-prism" ],
-			"uci": { "prism": true }
+			"acl": [
+				"luci-app-prism"
+			],
+			"uci": {
+				"prism": true
+			}
+		}
+	},
+	"admin/services/prism-zxsec": {
+		"title": "Prism SEC 加速",
+		"order": 59,
+		"action": {
+			"type": "view",
+			"path": "prism/zxsec"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-prism"
+			],
+			"uci": {
+				"prism": true
+			}
 		}
 	}
 }

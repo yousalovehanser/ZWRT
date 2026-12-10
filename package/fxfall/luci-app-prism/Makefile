@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-prism
 PKG_VERSION:=1.0.0
-PKG_RELEASE:=8
+PKG_RELEASE:=9
 PKG_LICENSE:=MIT
 
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)
@@ -75,6 +75,7 @@ define Package/luci-app-prism/install
 
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/prism
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/prism/overview.js $(1)/www/luci-static/resources/view/prism/overview.js
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/prism/zxsec.js $(1)/www/luci-static/resources/view/prism/zxsec.js
 endef
 
 $(eval $(call BuildPackage,luci-app-prism))

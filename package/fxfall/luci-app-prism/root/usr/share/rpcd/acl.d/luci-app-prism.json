@@ -2,9 +2,13 @@
 	"luci-app-prism": {
 		"description": "Grant access to Prism transparent proxy and hardware offload service",
 		"read": {
-			"cgi-io": [ "download" ],
+			"cgi-io": [
+				"download"
+			],
 			"file": {
-				"/etc/prism/profiles/*": [ "read" ]
+				"/etc/prism/profiles/*": [
+					"read"
+				]
 			},
 			"ubus": {
 				"luci.prism": [
@@ -13,16 +17,26 @@
 					"validate_profile",
 					"check_update",
 					"logs",
-					"diag"
+					"diag",
+					"zxsec",
+					"zxsec_bench"
 				]
 			},
-			"uci": [ "prism" ]
+			"uci": [
+				"prism"
+			]
 		},
 		"write": {
-			"cgi-io": [ "upload" ],
+			"cgi-io": [
+				"upload"
+			],
 			"file": {
-				"/tmp/prism_core_upload.bin": [ "write" ],
-				"/tmp/prism_profile_stage.yaml": [ "write" ]
+				"/tmp/prism_core_upload.bin": [
+					"write"
+				],
+				"/tmp/prism_profile_stage.yaml": [
+					"write"
+				]
 			},
 			"ubus": {
 				"luci.prism": [
@@ -30,10 +44,13 @@
 					"save_profile",
 					"apply_staged_profile",
 					"download_core",
-					"install_core"
+					"install_core",
+					"zxsec_reset"
 				]
 			},
-			"uci": [ "prism" ]
+			"uci": [
+				"prism"
+			]
 		}
 	}
 }

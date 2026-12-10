@@ -1593,9 +1593,70 @@ cmd_download_ui() {
 	return 0
 }
 
+# --- SEC panel helpers -------------------------------------------------------
+# The core owns the counters; this box only relays them, so the LuCI page never
+# talks to the controller port and never sees ctrl_secret.
+ctlr_fetch() {
+	local url="$1" method="${2:-GET}" body=""
+	if command -v curl >/dev/null 2>&1; then
+		if [ -n "$CFG_CTRL_SECRET" ]; then
+			set -- --noproxy '*' -sS -m 20 -H "Authorization: Bearer $CFG_CTRL_SECRET"
+		else
+			set -- --noproxy '*' -sS -m 20
+		fi
+		if [ "$method" = "POST" ]; then
+			curl "$@" -X POST "$url"
+		else
+			curl "$@" "$url"
+		fi
+		return $?
+	fi
+	if command -v uclient-fetch >/dev/null 2>&1; then
+		if [ -n "$CFG_CTRL_SECRET" ]; then
+			set -- -q -T 20 --header="Authorization: Bearer $CFG_CTRL_SECRET"
+		else
+			set -- -q -T 20
+		fi
+		if [ "$method" = "POST" ]; then
+			uclient-fetch "$@" --post-data="" -O - "$url" 2>/dev/null
+		else
+			uclient-fetch "$@" -O - "$url" 2>/dev/null
+		fi
+		return $?
+	fi
+	echo '{"ok":false,"error":"no http client (curl / uclient-fetch)"}'
+	return 1
+}
+
+cmd_zxsec() {
+	load_uci_cfg
+	local body
+	body="$(ctlr_fetch "http://127.0.0.1:$CFG_CTRL_PORT/zxsec" GET)"
+	if [ -z "$body" ]; then
+		printf '{"ok":false,"error":"controller not answering on 127.0.0.1:%s"}\n' "$CFG_CTRL_PORT"
+		return 1
+	fi
+	printf '%s\n' "$body"
+}
+
+cmd_zxsec_bench() {
+	load_uci_cfg
+	local len="${1:-15000}" batch="${2:-1}" iters="${3:-200}" mode="${4:-0}"
+	case "$len$batch$iters$mode" in
+		''|*[!0-9]*) echo '{"ok":false,"error":"numeric arguments required"}'; return 2 ;;
+	esac
+	ctlr_fetch "http://127.0.0.1:$CFG_CTRL_PORT/zxsec/bench?len=$len&batch=$batch&iters=$iters&mode=$mode" GET
+	echo ""
+}
+
+cmd_zxsec_reset() {
+	load_uci_cfg
+	ctlr_fetch "http://127.0.0.1:$CFG_CTRL_PORT/zxsec/reset" POST
+	echo ""
+}
+
 cmd_diag() {
 	load_uci_cfg
-	printf '=== Prism Runtime Diagnostics ===\n'
 	printf 'UCI enabled=%s mode=%s tun=%s stack=%s ctrl_port=%s override=%s\n' \
 		"$CFG_ENABLED" "$CFG_MODE" "$CFG_TUN_DEV" "$CFG_TUN_STACK" "$CFG_CTRL_PORT" "$CFG_OVERRIDE"
 	printf 'Core bin: %s\n' "$(resolve_core_bin || echo 'NOT FOUND')"
@@ -1728,9 +1789,12 @@ case "${1:-status}" in
 	install-core) cmd_install_core "${2:-}" "${3:-}" "${4:-0}" ;;
 	download-ui) cmd_download_ui ;;
 	diag) cmd_diag ;;
+	zxsec) cmd_zxsec ;;
+	zxsec-bench) shift; cmd_zxsec_bench "$@" ;;
+	zxsec-reset) cmd_zxsec_reset ;;
 	status) cmd_status ;;
 	*)
-		echo "Usage: $0 {status|prepare|sync-cron|post-up|fw-reload|down|flush-mem|resolve-core|update-sub|apply-profile|validate-profile|update-chnroute|update-geodata|check-update|download-core|install-core|download-ui|clear-logs|diag}" >&2
+		echo "Usage: $0 {status|prepare|sync-cron|post-up|fw-reload|down|flush-mem|resolve-core|update-sub|apply-profile|validate-profile|update-chnroute|update-geodata|check-update|download-core|install-core|download-ui|clear-logs|diag|zxsec|zxsec-bench|zxsec-reset}" >&2
 		exit 2
 		;;
 esac

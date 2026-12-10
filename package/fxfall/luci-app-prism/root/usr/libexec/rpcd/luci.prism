@@ -15,7 +15,10 @@ if [ "$1" = "list" ]; then
 	"download_core": {},
 	"install_core": { "orig_name": "str", "restart": true },
 	"logs": { "lines": 120 },
-	"diag": {}
+	"diag": {},
+	"zxsec": {},
+	"zxsec_bench": { "len": 0, "batch": 0, "iters": 0, "mode": 0 },
+	"zxsec_reset": {}
 }
 EOF
 	exit 0
@@ -232,6 +235,27 @@ case "$1" in
 				json_add_string diag "$out"
 				json_dump
 				echo ""
+				;;
+			zxsec)
+				"$CTL" zxsec 2>/dev/null ||
+					printf '{"ok":false,"error":"prism-ctl zxsec failed"}\n'
+				;;
+			zxsec_bench)
+				read_input_json
+				json_get_var b_len len
+				json_get_var b_batch batch
+				json_get_var b_iters iters
+				json_get_var b_mode mode
+				json_cleanup
+				[ -n "$b_len" ] || b_len=15000
+				[ -n "$b_batch" ] || b_batch=1
+				[ -n "$b_iters" ] || b_iters=200
+				[ -n "$b_mode" ] || b_mode=0
+				"$CTL" zxsec-bench "$b_len" "$b_batch" "$b_iters" "$b_mode" 2>/dev/null
+				;;
+			zxsec_reset)
+				"$CTL" zxsec-reset 2>/dev/null ||
+					printf '{"ok":false,"error":"prism-ctl zxsec-reset failed"}\n'
 				;;
 		esac
 		;;
