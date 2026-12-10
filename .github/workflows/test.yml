@@ -134,7 +134,7 @@ jobs:
         env:
           # 补丁正文放在仓库的 .github/patches/ 下，避免把 176 行 diff 塞进 YAML
           PATCH_URL: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.ref_name }}/.github/patches/258-crypto-zx279133-sec-batch-db.patch
-          PATCH_SHA256: 27dcf4a56f0d8efa78fb884386638ceb57b54880d58608186e6a49342e00552f
+          PATCH_SHA256: 118c3e229355a5ee69d850a31460d0ae33b306c82e4937e77955ab484b221ba8
         run: |
           set -euo pipefail
           D=target/linux/zte/patches-7.3
