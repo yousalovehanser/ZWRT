@@ -523,37 +523,45 @@ jobs:
       - name: 内核 prepare（提前暴露补丁 hunk 拒绝）
         working-directory: zwrt
         run: |
+          set +e
           set -o pipefail
           rc=0
           make target/linux/prepare V=s 2>&1 | tee prepare.log || rc=$?
+          echo "make target/linux/prepare exit=${rc}"
 
-          # 1) 硬失败：hunk 打不上 或 留下 .rej
-          REJ_COUNT="$(ls -1 build_dir/target-*/linux-*/*/patches-*/*.rej 2>/dev/null | wc -l | tr -d ' ')"
-          if grep -qE '^Hunk #[0-9]+ FAILED' prepare.log || [ "${REJ_COUNT:-0}" != "0" ]; then
-            echo "::error title=内核补丁与源码不匹配::以下 hunk 未能干净应用，需按当前源码重制 .github/patches 下的补丁"
-            grep -nE '^(patching file|Hunk #[0-9]+|No file to patch)' prepare.log | tail -40 || true
-            ls -1 build_dir/target-*/linux-*/*/patches-*/*.rej 2>/dev/null || true
-            echo "::error::kernel prepare 因补丁失败中止（详见上面 hunk 行）"
+          REJ_LIST="$(find build_dir -name '*.rej' 2>/dev/null)"
+          REJ_N="$(printf '%s' "${REJ_LIST}" | grep -c .)"
+          HUNK_FAIL="$(grep -cE '^Hunk #[0-9]+ FAILED' prepare.log)"
+          echo "hunk_failed=${HUNK_FAIL} rej_files=${REJ_N}"
+
+          # 1) 硬失败：hunk 打不上 或 留下 .rej 文件
+          if [ "${HUNK_FAIL}" != "0" ] || [ "${REJ_N}" != "0" ]; then
+            echo "::error title=内核补丁与源码不匹配::下面这些 hunk 打不上，需按当前源码重制对应补丁"
+            grep -nE '^(Applying|patching file|Hunk #[0-9]+|No file to patch)' prepare.log | tail -60
+            if [ "${REJ_N}" != "0" ]; then
+              echo "--- 残留 .rej ---"
+              printf '%s\n' "${REJ_LIST}"
+            fi
             exit 1
           fi
 
-          # 2) 软告警：带 fuzz / offset 打上，说明上下文已漂移，下次上游变动就会真失败
-          if grep -qE '^Hunk #[0-9]+ succeeded at .* (with fuzz|offset)' prepare.log; then
-            echo "::warning title=补丁上下文已漂移::下列 hunk 靠 fuzz/offset 才能打上，建议尽快按当前源码重制"
-            grep -nE '^Hunk #[0-9]+ succeeded at' prepare.log | tail -20 || true
+          # 2) 软告警：靠 offset/fuzz 才打上，说明上下文已漂移，上游一动就会真失败
+          if grep -qE '^Hunk #[0-9]+ succeeded at' prepare.log; then
+            echo "::warning title=补丁上下文已漂移::下列 hunk 靠 offset/fuzz 打上，建议尽快按当前源码重制"
+            grep -nE '^Hunk #[0-9]+ succeeded at' prepare.log | tail -20
           fi
 
-          # 3) 关注补丁状态（258 SEC 批次门铃补丁）
+          # 3) 关键补丁是否真的用上了
           if grep -q '258-crypto-zx279133-sec-batch-db' prepare.log; then
             echo "OK: 258 SEC 批次门铃补丁已在 prepare 阶段应用"
           else
-            echo "::warning title=258 补丁未在 prepare 阶段出现::检查注入步骤是否成功、PATCH_SHA256 是否匹配"
+            echo "::warning title=258 补丁未出现::检查注入步骤是否成功、PATCH_SHA256 是否与仓库补丁一致"
           fi
 
-          if [ "$rc" -ne 0 ]; then
+          if [ "${rc}" != "0" ]; then
             echo "::error title=target/linux prepare 失败::prepare.log 尾部 80 行如下"
             tail -80 prepare.log
-            exit "$rc"
+            exit "${rc}"
           fi
           echo "OK: 内核 prepare 通过，补丁全部干净应用"
 
