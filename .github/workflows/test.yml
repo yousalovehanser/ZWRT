@@ -436,6 +436,65 @@ jobs:
           grep -q '^CONFIG_TLS_DEVICE=' "$KCFG" || echo 'CONFIG_TLS_DEVICE=y' >> "$KCFG"
           grep -n '^CONFIG_TLS' "$KCFG"
 
+          # ============ 崩溃取证（debug）：netconsole + pstore/ramoops + 锁死检测 ============
+          # 现场：kTLS 持续满载时整机硬挂，syslog 里没有任何 oops，硬件看门狗也不复位。
+          # 这个镜像缺一切崩溃取证后端（无 pstore、无 netconsole、console 只走 ttyAMA0），
+          # 所以补三条线索：
+          #   ① netconsole   —— 崩溃时 printk 直接以 UDP 打到 PC
+          #   ② pstore/ramoops —— console 连续写进 DDR 尾部 1MB，硬复位后还能读回来
+          #   ③ softlockup / hung_task 检测 + panic_print —— 卡死转 panic，并打印全部 CPU 栈
+          KDBG=(
+            CONFIG_DEBUG_KERNEL=y
+            CONFIG_KALLSYMS_ALL=y
+            CONFIG_MAGIC_SYSRQ=y
+            CONFIG_NETCONSOLE=y
+            CONFIG_NETCONSOLE_DYNAMIC=y
+            CONFIG_NETCONSOLE_EXTENDED_LOG=y
+            CONFIG_CONFIGFS_FS=y
+            CONFIG_DETECT_HUNG_TASK=y
+            CONFIG_DEFAULT_HUNG_TASK_TIMEOUT=30
+            CONFIG_BOOTPARAM_HUNG_TASK_PANIC=y
+            CONFIG_SOFTLOCKUP_DETECTOR=y
+            CONFIG_BOOTPARAM_SOFTLOCKUP_PANIC=y
+            CONFIG_PSTORE=y
+            CONFIG_PSTORE_CONSOLE=y
+            CONFIG_PSTORE_PMSG=y
+            CONFIG_PSTORE_RAM=y
+            CONFIG_PANIC_ON_OOPS=y
+            CONFIG_PANIC_TIMEOUT=10
+          )
+          for kv in "${KDBG[@]}"; do
+            k="${kv%%=*}"
+            if grep -q "^${k}=" "$KCFG"; then
+              sed -i "s|^${k}=.*|${kv}|" "$KCFG"
+            else
+              echo "$kv" >> "$KCFG"
+            fi
+          done
+          grep -nE '^CONFIG_(NETCONSOLE|DETECT_HUNG_TASK|DEFAULT_HUNG_TASK_TIMEOUT|SOFTLOCKUP_DETECTOR|PSTORE|PANIC_TIMEOUT|DEBUG_KERNEL|KALLSYMS_ALL)' "$KCFG"
+
+          # ② ramoops：只给 star_sg350h（DDR 0x80000000..0xA0000000）预留尾部 1MB
+          if [ "${DEVICE}" = "star_sg350h" ]; then
+            DTS=target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-star-sg350h.dts
+            if grep -q 'ramoops@' "$DTS"; then
+              echo "ramoops 节点已存在，跳过"
+            else
+              echo 'Ci8gewoJcmVzZXJ2ZWQtbWVtb3J5IHsKCQkvKiBwc3RvcmUvcmFtb29wczogRERSIOS4remDqCAxTUIg55WZ57uZ5bSp5rqD546w5Zy6LCDnoazlpI3kvY3lkI4gL3N5cy9mcy9wc3RvcmUg6L+Y6IO96K+75YiwICovCgkJcmFtb29wc0A4ODAwMDAwMCB7CgkJCWNvbXBhdGlibGUgPSAicmFtb29wcyI7CgkJCXJlZyA9IDwweDAgMHg4ODAwMDAwMCAweDAgMHgwMDEwMDAwMD47CgkJCXJlY29yZC1zaXplID0gPDB4MDAwMjAwMDA+OwoJCQljb25zb2xlLXNpemUgPSA8MHgwMDA4MDAwMD47CgkJCXBtc2ctc2l6ZSA9IDwweDAwMDIwMDAwPjsKCQkJZnRyYWNlLXNpemUgPSA8MHgwMDAwMDAwMD47CgkJCWVjYy1zaXplID0gPDB4MD47CgkJCW5vLW1hcDsKCQl9OwoJfTsKfTsK' | base64 -d >> "$DTS"
+              echo "已追加 ramoops 节点到 $DTS"
+            fi
+            tail -22 "$DTS"
+          else
+            echo "非 star_sg350h（${DEVICE}），跳过 ramoops 预留"
+          fi
+
+          # ③ 运行时取证：开机把 netconsole 指到 PC，并让卡死自动转成 panic 全栈打印
+          mkdir -p files/etc/init.d files/etc/uci-defaults files/usr/bin
+          echo 'IyEvYmluL3NoCiMg5bSp5rqD5Y+W6K+B77ya5oqK5YaF5qC4IHByaW50ayDpgJrov4cgbmV0Y29uc29sZShVRFAgNjY2Nykg5omT5YiwIFBDClJFTU9URV9JUD0iJHtSRU1PVEVfSVA6LTE5Mi4xNjguMS4yMn0iClJFTU9URV9NQUM9IiR7UkVNT1RFX01BQzotMDA6ZTA6NGM6Njg6MDA6MDF9IgpMT0NBTF9JUD0iJHtMT0NBTF9JUDotMTkyLjE2OC4xLjF9IgpDVFJMX1BPUlQ9IiR7Q1RSTF9QT1JUOi02NjY2fSIKREFUQV9QT1JUPSIke0RBVEFfUE9SVDotNjY2N30iCgptb3VudCAtdCBjb25maWdmcyBub25lIC9zeXMva2VybmVsL2NvbmZpZyAyPi9kZXYvbnVsbCB8fCB0cnVlClsgLWQgL3N5cy9rZXJuZWwvY29uZmlnL25ldGNvbnNvbGUgXSB8fCB7IGVjaG8gIm5ldGNvbnNvbGUgY29uZmlnZnMg5LiN5Y+v55SoIjsgZXhpdCAxOyB9Cgp3aGlsZSB0cnVlOyBkbwogIGZvciBkIGluIGxhbjEgbGFuMiBsYW4zIGxhbjQ7IGRvCiAgICBbIC1lICIvc3lzL2NsYXNzL25ldC8kZCIgXSB8fCBjb250aW51ZQogICAgdD0iL3N5cy9rZXJuZWwvY29uZmlnL25ldGNvbnNvbGUvdGFyZ2V0cy8kZCIKICAgIFsgLWQgIiR0IiBdIHx8IG1rZGlyIC1wICIkdCIgMj4vZGV2L251bGwgfHwgY29udGludWUKICAgIGVjaG8gIiRkIiAgICAgICAgICA+ICIkdC9kZXZfbmFtZSIgICAgMj4vZGV2L251bGwKICAgIGVjaG8gIiRMT0NBTF9JUCIgICA+ICIkdC9sb2NhbF9pcCIgICAgMj4vZGV2L251bGwKICAgIGVjaG8gIiRSRU1PVEVfSVAiICA+ICIkdC9yZW1vdGVfaXAiICAgMj4vZGV2L251bGwKICAgIGVjaG8gIiRSRU1PVEVfTUFDIiA+ICIkdC9yZW1vdGVfbWFjIiAgMj4vZGV2L251bGwKICAgIGVjaG8gIiRDVFJMX1BPUlQiICA+ICIkdC9sb2NhbF9wb3J0IiAgMj4vZGV2L251bGwKICAgIGVjaG8gIiREQVRBX1BPUlQiICA+ICIkdC9yZW1vdGVfcG9ydCIgMj4vZGV2L251bGwKICAgIGVjaG8gMSAgICAgICAgICAgICA+ICIkdC9lbmFibGVkIiAgICAgMj4vZGV2L251bGwKICBkb25lCiAgc2xlZXAgNjAKZG9uZQo=' | base64 -d > files/usr/bin/zwrt-netconsole
+          echo 'IyEvYmluL3NoIC9ldGMvcmMuY29tbW9uClNUQVJUPTk4CnN0YXJ0KCkgewogICMg5Y2h5q27L+aMgui1tyDihpIgcGFuaWPvvJtwYW5pYyDliY3miorlhajpg6ggQ1BVL+S7u+WKoeagiOWQkOWHuuWOu++8m+eVmSAxMCDnp5Lnu5kgbmV0Y29uc29sZSDkuI7kuLLlj6MKICBlY2hvIDEwICA+IC9wcm9jL3N5cy9rZXJuZWwvcGFuaWMgICAgICAgICAgICAyPi9kZXYvbnVsbAogIGVjaG8gNTExID4gL3Byb2Mvc3lzL2tlcm5lbC9wYW5pY19wcmludCAgICAgIDI+L2Rldi9udWxsCiAgZWNobyAxICAgPiAvcHJvYy9zeXMva2VybmVsL3NvZnRsb2NrdXBfcGFuaWMgMj4vZGV2L251bGwKICBlY2hvIDEgICA+IC9wcm9jL3N5cy9rZXJuZWwvaHVuZ190YXNrX3BhbmljICAyPi9kZXYvbnVsbAogIGVjaG8gMSAgID4gL3Byb2Mvc3lzL2tlcm5lbC9wYW5pY19vbl9vb3BzICAgIDI+L2Rldi9udWxsCiAgZWNobyAxICAgPiAvcHJvYy9zeXMva2VybmVsL3N5c3JxICAgICAgICAgICAgMj4vZGV2L251bGwKICAvdXNyL2Jpbi96d3J0LW5ldGNvbnNvbGUgPi9kZXYvbnVsbCAyPiYxICYKfQpzdG9wKCkgewogIGZvciBwIGluIC9zeXMva2VybmVsL2NvbmZpZy9uZXRjb25zb2xlL3RhcmdldHMvKjsgZG8KICAgIFsgLWQgIiRwIiBdICYmIGVjaG8gMCA+ICIkcC9lbmFibGVkIiAyPi9kZXYvbnVsbAogIGRvbmUKICBraWxsYWxsIHp3cnQtbmV0Y29uc29sZSAyPi9kZXYvbnVsbAp9Cg==' | base64 -d > files/etc/init.d/zwrt-netconsole
+          echo 'IyEvYmluL3NoCi9ldGMvaW5pdC5kL3p3cnQtbmV0Y29uc29sZSBlbmFibGUgPi9kZXYvbnVsbCAyPiYxCi9ldGMvaW5pdC5kL3p3cnQtbmV0Y29uc29sZSBzdGFydCAgPi9kZXYvbnVsbCAyPiYxCmV4aXQgMAo=' | base64 -d > files/etc/uci-defaults/96-zwrt-netconsole
+          chmod +x files/usr/bin/zwrt-netconsole files/etc/init.d/zwrt-netconsole files/etc/uci-defaults/96-zwrt-netconsole
+          ls -l files/usr/bin/zwrt-netconsole files/etc/init.d/zwrt-netconsole files/etc/uci-defaults/96-zwrt-netconsole
+
           make defconfig
 
           echo "== 生效的机型 =="
@@ -508,6 +567,30 @@ jobs:
             grep -q '^CONFIG_TLS_DEVICE=y$' "$KC" \
               || { echo "::error::内核 .config 里 CONFIG_TLS_DEVICE 未生效（依赖不满足被丢弃）"; exit 1; }
             echo "OK: CONFIG_TLS_DEVICE=y 已进入内核"
+          fi
+
+          echo "== 崩溃取证后端（构建期内核 .config）=="
+          if [ -n "${KC:-}" ] && [ -f "$KC" ]; then
+            for kv in CONFIG_NETCONSOLE=y CONFIG_NETCONSOLE_DYNAMIC=y CONFIG_PSTORE=y \
+                      CONFIG_PSTORE_CONSOLE=y CONFIG_PSTORE_RAM=y CONFIG_DETECT_HUNG_TASK=y \
+                      CONFIG_SOFTLOCKUP_DETECTOR=y; do
+              grep -q "^${kv}$" "$KC" \
+                || { echo "::error::取证项未进入内核（依赖被丢弃）：${kv}"; exit 1; }
+            done
+            grep -E '^CONFIG_(NETCONSOLE|PSTORE|DETECT_HUNG_TASK|DEFAULT_HUNG_TASK|SOFTLOCKUP)' "$KC" | head -30 || true
+            echo "OK: netconsole / pstore / hung_task / softlockup 已进入内核"
+          fi
+
+          if [ "${DEVICE}" = "star_sg350h" ]; then
+            echo "== ramoops 是否进了 DTB =="
+            DTB="$(ls build_dir/target-*/linux-*/linux-*/arch/arm64/boot/dts/zte/zx279133-star-sg350h.dtb 2>/dev/null | head -1 || true)"
+            if [ -n "$DTB" ]; then
+              grep -a -q 'ramoops' "$DTB" \
+                || { echo "::error::DTB 里没有 ramoops 节点，DT 补丁没生效"; exit 1; }
+              echo "OK: $DTB 内含 ramoops"
+            else
+              echo "::warning::未找到 sg350h dtb，跳过 ramoops 校验"
+            fi
           fi
 
           echo "== 258 补丁生效性（已打补丁的内核源码）=="
