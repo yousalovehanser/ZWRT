@@ -69,6 +69,23 @@ jobs:
         id: get_cst_date
         run: |
           echo "CST_DATE=$(TZ=Asia/Shanghai date +%Y.%m.%d)" >> $GITHUB_ENV
+
+      - name: 注入编译时间到固件版本（概览页）
+        working-directory: zwrt
+        run: |
+          set -eu
+          F=package/base-files/files/etc/openwrt_release
+          if [ ! -f "$F" ]; then
+            echo "ERROR: 找不到 $F"; exit 1
+          fi
+          STAMP="$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S CST')"
+          # 概览页「固件版本」读的是 DISTRIB_DESCRIPTION；%D %V %C 在装机时由 VERSION_SED_SCRIPT 填
+          sed -i "s|^DISTRIB_DESCRIPTION=.*|DISTRIB_DESCRIPTION='%D %V %C (编译 ${STAMP})'|" "$F"
+          grep -q "(编译 ${STAMP})" "$F" || { echo "ERROR: DISTRIB_DESCRIPTION 注入失败"; exit 1; }
+          grep -q '^DISTRIB_BUILDDATE=' "$F" || echo "DISTRIB_BUILDDATE='${STAMP}'" >> "$F"
+          echo "=== openwrt_release 模板（已注入编译时间）==="
+          cat "$F"
+
       - name: 更新 feeds
         working-directory: zwrt
         run: |
