@@ -1,5 +1,5 @@
---- a/drivers/crypto/zte/zx279133-ipsec.c	2026-12-10 19:36:20.225133272 +0000
-+++ b/drivers/crypto/zte/zx279133-ipsec.c	2026-12-10 19:36:20.221133104 +0000
+--- a/drivers/crypto/zte/zx279133-ipsec.c
++++ b/drivers/crypto/zte/zx279133-ipsec.c
 @@ -285,6 +285,17 @@
  module_param(force_mux_pd0, bool, 0444);
  MODULE_PARM_DESC(force_mux_pd0, "Force userspace /dev/crypto & /dev/zx279133-sec onto shared PD0 1Q-Mux at boot (default: false)");
@@ -45,7 +45,15 @@
  	atomic64_t pd1_completed;
  	atomic64_t pd1_bytes;
  	atomic64_t pd1_errors;
-@@ -2002,6 +2019,8 @@
+@@ -1949,6 +1966,7 @@
+ 		if (!ret) {
+ 			priv->slots[slot_idx] = *prep;
+ 			priv->slots[slot_idx].in_use = true;
++			priv->slots[slot_idx].t_enq_ns = ktime_get_ns();
+ 			if (hw->dir == 0)
+ 				priv->inflight_enc++;
+ 			else
+@@ -2002,6 +2020,8 @@
  				 struct zx_slot_state *st, int hw_err)
  {
  	int err = hw_err;
@@ -54,7 +62,7 @@
  	bool sensitive = (err != 0 || st->dir == 1 ||
  			  st->kind == ZX_REQ_AHASH ||
  			  st->kind == ZX_REQ_RAW_KAT);
-@@ -2115,11 +2134,22 @@
+@@ -2115,11 +2135,22 @@
  	}
  
  	if (st->stat_id < ZX_STAT_MAX) {
@@ -80,7 +88,7 @@
  		}
  	}
  }
-@@ -5341,6 +5371,7 @@
+@@ -5341,6 +5372,7 @@
  
  	{
  		unsigned int q = priv->sec_hw_q;
@@ -88,7 +96,7 @@
  
  		spin_lock_irqsave(&priv->pd1_lock, flags);
  		if (unlikely(!priv->sec_dedicated_q))
-@@ -5353,11 +5384,32 @@
+@@ -5353,11 +5385,32 @@
  			if (items[op_i].hw.dir == 0) {
  				writel_relaxed(pd_phys,
  					       priv->fifo_base + ZX_FIFO_PUSH_ENC(q));
@@ -122,7 +130,7 @@
  			}
  		}
  		wmb();
-@@ -7526,6 +7578,7 @@
+@@ -7526,6 +7579,7 @@
  	if (!ret) {
  		priv->slots[slot_idx] = prep;
  		priv->slots[slot_idx].in_use = true;
@@ -130,7 +138,7 @@
  		ret = zx_ipsec_submit_locked(priv, slot_idx, hw);
  		if (ret) {
  			memset(&priv->slots[slot_idx], 0,
-@@ -9094,9 +9147,10 @@
+@@ -9094,9 +9148,10 @@
  			   atomic64_read(&priv->cdev_ops),
  			   atomic64_read(&priv->cdev_bytes),
  			   atomic64_read(&priv->cdev_errors));
@@ -142,7 +150,7 @@
  			   atomic64_read(&priv->pd1_completed),
  			   atomic64_read(&priv->pd1_bytes),
  			   atomic64_read(&priv->pd1_errors));
-@@ -9111,9 +9165,9 @@
+@@ -9111,9 +9166,9 @@
  	seq_printf(s, "  trng_bytes_out : %lld\n\n",
  		   atomic64_read(&priv->trng_bytes));
  
@@ -154,7 +162,7 @@
  	for (i = 0; i < ZX_STAT_MAX; i++) {
  		s64 enq = atomic64_read(&priv->stats[i].enqueued);
  		s64 cmp = atomic64_read(&priv->stats[i].completed);
-@@ -9121,10 +9175,16 @@
+@@ -9121,10 +9176,16 @@
  		s64 err = atomic64_read(&priv->stats[i].errors);
  		s64 fbk = atomic64_read(&priv->stats[i].fallbacks);
  

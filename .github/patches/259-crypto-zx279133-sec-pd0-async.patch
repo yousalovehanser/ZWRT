@@ -1,0 +1,197 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: R47 <r47@zwrt.local>
+Date: Fri, 11 Dec 2026
+Subject: [PATCH] crypto: zte: batch PD0 ESP/kTLS doorbells and expose pd0 counters
+
+db_batch only covered the userspace /dev/crypto PD1 queue. The async PD0
+path (ESP/IPsec, kTLS) still rang one SEC doorbell per descriptor. Keep a
+doorbell window open per burst: the first request (nothing in flight) kicks
+immediately, later ones ride until db_kick_pkts descriptors or db_kick_us
+elapsed. Also expose pd0 db/pushed/pending counters in debugfs stats.
+Set db_batch_pd0=0 to restore the old per-descriptor behaviour.
+---
+--- a/drivers/crypto/zte/zx279133-ipsec.c
++++ b/drivers/crypto/zte/zx279133-ipsec.c
+@@ -41,6 +41,7 @@
+ #include <linux/err.h>
+ #include <linux/file.h>
+ #include <linux/fs.h>
++#include <linux/hrtimer.h>
+ #include <linux/hw_random.h>
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
+@@ -296,6 +297,25 @@
+ module_param(db_batch, bool, 0644);
+ MODULE_PARM_DESC(db_batch, "Ring one SEC doorbell per batch+direction instead of one per descriptor (default: true)");
+ 
++/*
++ * PD0 (ESP/IPsec + kTLS) doorbell batching. db_batch above only covers the
++ * userspace /dev/crypto PD1 queue; the async PD0 path used to ring one
++ * doorbell per descriptor. Here a burst keeps a single doorbell window open:
++ * the first request (nothing in flight) kicks immediately, later ones ride
++ * until db_kick_pkts descriptors or db_kick_us have accumulated.
++ */
++static bool db_batch_pd0 = true;
++module_param(db_batch_pd0, bool, 0644);
++MODULE_PARM_DESC(db_batch_pd0, "Batch PD0 ESP/kTLS doorbells per burst (default: true)");
++
++static uint db_kick_us = 50;
++module_param(db_kick_us, uint, 0644);
++MODULE_PARM_DESC(db_kick_us, "Max microseconds a PD0 doorbell window stays open (default: 50)");
++
++static uint db_kick_pkts = 16;
++module_param(db_kick_pkts, uint, 0644);
++MODULE_PARM_DESC(db_kick_pkts, "PD0 descriptors accumulated before an early doorbell (default: 16)");
++
+ enum zx_req_kind {
+ 	ZX_REQ_SKCIPHER = 0,
+ 	ZX_REQ_AEAD_AUTHENC,
+@@ -503,6 +523,14 @@
+ 	u32 inflight_enc;
+ 	u32 inflight_dec;
+ 
++	/* PD0 doorbell batching */
++	u32 db_pend_enc;
++	u32 db_pend_dec;
++	bool db_kick_armed;
++	struct hrtimer db_kick_timer;
++	atomic64_t pd0_db_rings;
++	atomic64_t pd0_desc_pushed;
++
+ 	/* 1Q-Mux software handoff ring (bit 15 = dir, bits 0..10 = pd0 slot) */
+ 	u16 pd0_mux_ring[ZX_PD0_SLOTS];
+ 	u32 pd0_mux_head;
+@@ -1932,6 +1960,80 @@
+ 	}
+ }
+ 
++/* Ring one doorbell for a direction. Caller holds fifo0_lock. */
++static void zx_pd0_kick_dir_locked(struct zx279133_ipsec_dev *priv, u8 dir)
++{
++	if (dir == 0)
++		writel_relaxed(1U, priv->ctrl_base + ZX_CTRL_DB_ENC(0));
++	else
++		writel_relaxed(1U, priv->ctrl_base + ZX_CTRL_DB_DEC(0));
++	atomic64_inc(&priv->pd0_db_rings);
++}
++
++/* Close the open doorbell window. Caller holds fifo0_lock. */
++static void zx_pd0_flush_locked(struct zx279133_ipsec_dev *priv)
++{
++	bool enc = priv->db_pend_enc != 0;
++	bool dec = priv->db_pend_dec != 0;
++
++	priv->db_pend_enc = 0;
++	priv->db_pend_dec = 0;
++	if (priv->db_kick_armed) {
++		hrtimer_try_to_cancel(&priv->db_kick_timer);
++		priv->db_kick_armed = false;
++	}
++	if (!enc && !dec)
++		return;
++	wmb();
++	if (enc)
++		zx_pd0_kick_dir_locked(priv, 0);
++	if (dec)
++		zx_pd0_kick_dir_locked(priv, 1);
++}
++
++static enum hrtimer_restart zx_pd0_kick_timer_fn(struct hrtimer *t)
++{
++	struct zx279133_ipsec_dev *priv =
++		container_of(t, struct zx279133_ipsec_dev, db_kick_timer);
++	unsigned long flags;
++
++	spin_lock_irqsave(&priv->fifo0_lock, flags);
++	priv->db_kick_armed = false;
++	zx_pd0_flush_locked(priv);
++	spin_unlock_irqrestore(&priv->fifo0_lock, flags);
++	return HRTIMER_NORESTART;
++}
++
++/*
++ * Push one descriptor, then start or join an open doorbell window.
++ * @inflight is the in-flight depth *before* this descriptor (0 = burst start).
++ * Caller holds fifo0_lock with IRQs off.
++ */
++static void zx_pd0_push_batched_locked(struct zx279133_ipsec_dev *priv, u8 dir,
++				       u32 pd_phys, u32 inflight)
++{
++	if (dir == 0) {
++		writel_relaxed(pd_phys, priv->fifo_base + ZX_FIFO_PUSH_ENC(0));
++		priv->db_pend_enc++;
++	} else {
++		writel_relaxed(pd_phys, priv->fifo_base + ZX_FIFO_PUSH_DEC(0));
++		priv->db_pend_dec++;
++	}
++	atomic64_inc(&priv->pd0_desc_pushed);
++
++	if (!db_batch_pd0 || !inflight || !db_kick_pkts ||
++	    (priv->db_pend_enc + priv->db_pend_dec) >= db_kick_pkts) {
++		zx_pd0_flush_locked(priv);
++		return;
++	}
++
++	if (!priv->db_kick_armed) {
++		priv->db_kick_armed = true;
++		hrtimer_start(&priv->db_kick_timer, us_to_ktime(db_kick_us),
++			      HRTIMER_MODE_REL_SOFT);
++	}
++}
++
+ static int zx_enqueue_async_req(struct zx279133_ipsec_dev *priv,
+ 				const struct zx_slot_state *prep,
+ 				const struct zx_hw_desc_req *hw)
+@@ -1988,14 +2090,7 @@
+ 	pd_phys = zx_ipsec_stage_desc(priv, slot_idx, hw);
+ 
+ 	spin_lock_irqsave(&priv->fifo0_lock, flags);
+-	if (hw->dir == 0) {
+-		writel_relaxed(pd_phys, priv->fifo_base + ZX_FIFO_PUSH_ENC(0));
+-		writel_relaxed(1U, priv->ctrl_base + ZX_CTRL_DB_ENC(0));
+-	} else {
+-		writel_relaxed(pd_phys, priv->fifo_base + ZX_FIFO_PUSH_DEC(0));
+-		writel_relaxed(1U, priv->ctrl_base + ZX_CTRL_DB_DEC(0));
+-	}
+-	wmb();
++	zx_pd0_push_batched_locked(priv, hw->dir, pd_phys, hw_depth);
+ 	spin_unlock_irqrestore(&priv->fifo0_lock, flags);
+ 	up_read(&priv->hw_reset_sem);
+ 
+@@ -9129,11 +9224,14 @@
+ 		}
+ 		up_read(&priv->hw_reset_sem);
+ 
+-		seq_printf(s, "  pd0_hw_fifo    : in_cnt=%u/%u done=%u/%u irqs=%lld tasklets=%lld full=%lld\n",
++		seq_printf(s, "  pd0_hw_fifo    : in_cnt=%u/%u done=%u/%u irqs=%lld tasklets=%lld full=%lld db=%lld pushed=%lld pend=%u/%u\n",
+ 			   q0_in_e, q0_in_d, q0_dn_e, q0_dn_d,
+ 			   atomic64_read(&priv->irq_cnt),
+ 			   atomic64_read(&priv->tasklet_runs),
+-			   atomic64_read(&priv->ring_full_cnt));
++			   atomic64_read(&priv->ring_full_cnt),
++			   atomic64_read(&priv->pd0_db_rings),
++			   atomic64_read(&priv->pd0_desc_pushed),
++			   priv->db_pend_enc, priv->db_pend_dec);
+ 		seq_printf(s, "  pd1_dev_sec    : %s [PD%u] (open_fds=%d active_sess=%d/%u slots_free=%u/%u sw=%u/%u)\n",
+ 			   priv->sec_dev_registered ? ZX_SEC_DEV_PATH : "disabled",
+ 			   priv->sec_hw_q,
+@@ -9607,6 +9705,8 @@
+ 	 */
+ 	zx_ipsec_set_queue_mode(priv, 1U, 0U);
+ 	tasklet_setup(&priv->done_tasklet, zx_ipsec_done_tasklet);
++	hrtimer_setup(&priv->db_kick_timer, zx_pd0_kick_timer_fn,
++		      CLOCK_MONOTONIC, HRTIMER_MODE_REL_SOFT);
+ 	zx_ipsec_hw_init(priv, true);
+ 
+ 	ret = devm_request_irq(dev, priv->q_irqs[0], zx_ipsec_pd0_isr, 0,
+@@ -9805,6 +9905,10 @@
+ 	debugfs_remove_recursive(priv->dbg_dir);
+ 	zx279133_ipsec_unregister_algs(priv);
+ 	WRITE_ONCE(zx_global_dev, NULL);
++	spin_lock_irq(&priv->fifo0_lock);
++	zx_pd0_flush_locked(priv);
++	spin_unlock_irq(&priv->fifo0_lock);
++	hrtimer_cancel(&priv->db_kick_timer);
+ 	zx_ipsec_quiesce_sec(priv);
+ 	zx_bpool_destroy(priv);
+ }
