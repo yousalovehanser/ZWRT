@@ -14,6 +14,18 @@ on:
           - 'star_sg350h'
           - 'zte_f7005mv3'
           - 'zte_g7615'
+      extra_device:
+        description: '额外机型（可选，和上面的机型在同一次构建里一起编）'
+        type: choice
+        required: false
+        default: 'none'
+        options:
+          - 'none'
+          - 'zte_zxslc-sr1010'
+          - 'zte_zxslc-sr1010-max'
+          - 'star_sg350h'
+          - 'zte_f7005mv3'
+          - 'zte_g7615'
       plugins:
         description: '插件包名（逗号分隔）'
         type: string
@@ -46,6 +58,7 @@ jobs:
     timeout-minutes: 350
     env:
       DEVICE: ${{ inputs.device }}
+      EXTRA_DEVICE: ${{ inputs.extra_device }}
       PLUGINS: ${{ inputs.plugins }}
       INITRAMFS: ${{ inputs.initramfs }}
 
@@ -176,14 +189,26 @@ jobs:
             zte_zxslc-sr1010|zte_zxslc-sr1010-max|star_sg350h|zte_f7005mv3|zte_g7615) ;;
             *) echo "::error::未知机型: $DEVICE"; exit 1 ;;
           esac
+          case "${EXTRA_DEVICE:-none}" in
+            none|'') ;;
+            zte_zxslc-sr1010|zte_zxslc-sr1010-max|star_sg350h|zte_f7005mv3|zte_g7615) ;;
+            *) echo "::error::未知的额外机型: $EXTRA_DEVICE"; exit 1 ;;
+          esac
 
           if [ "${INITRAMFS}" = "true" ]; then INIT_Y=y; else INIT_Y=n; fi
 
           {
             echo "CONFIG_TARGET_zte=y"
             echo "CONFIG_TARGET_zte_zx279133=y"
-            echo "CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y"
             echo "CONFIG_TARGET_ROOTFS_INITRAMFS=${INIT_Y}"
+            if [ -n "${EXTRA_DEVICE:-}" ] && [ "${EXTRA_DEVICE}" != "none" ] && [ "${EXTRA_DEVICE}" != "${DEVICE}" ]; then
+              echo "CONFIG_TARGET_MULTI_PROFILE=y"
+              echo "CONFIG_TARGET_PER_DEVICE_ROOTFS=y"
+              echo "CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_${DEVICE}=y"
+              echo "CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_${EXTRA_DEVICE}=y"
+            else
+              echo "CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y"
+            fi
           } > .config
 
           IFS=',' read -r -a PKGS <<< "${PLUGINS:-}"
@@ -343,7 +368,7 @@ jobs:
           done
 
           echo "== 生效的机型 =="
-          grep -E '^CONFIG_TARGET_zte_zx279133_DEVICE_[A-Za-z0-9_-]+=y' .config
+          grep -E '^CONFIG_TARGET_(DEVICE_)?zte_zx279133_DEVICE_[A-Za-z0-9_-]+=y' .config
 
           echo "== 生效的包（截断展示）=="
           grep -E '^CONFIG_PACKAGE_[A-Za-z0-9._-]+=y' .config | sed 's/^CONFIG_PACKAGE_//; s/=y$//' | sort | tr '\n' ' ' | cut -c1-1500
@@ -390,17 +415,19 @@ jobs:
         working-directory: zwrt
         run: |
           set -euo pipefail
-          ROOT="$(ls -d build_dir/target-*/root-* 2>/dev/null | head -1 || true)"
-          if [ -z "$ROOT" ]; then
+          ROOTS="$(ls -d build_dir/target-*/root-* 2>/dev/null || true)"
+          if [ -z "$ROOTS" ]; then
             echo "::error::未找到 rootfs 暂存目录，无法校验"
             exit 1
           fi
-          F="$ROOT/etc/modules.d/30-zte-npu"
-          echo "== $F =="
-          cat "$F" || { echo "::error::固件内缺少 $F"; exit 1; }
-          grep -q 'experimental_sqm=1' "$F" \
-            || { echo "::error::30-zte-npu 缺少 experimental_sqm=1，刷入后 SQM 仍会报 I/O error"; exit 1; }
-          echo "OK: experimental_sqm=1 已写入固件"
+          for ROOT in $ROOTS; do
+            F="$ROOT/etc/modules.d/30-zte-npu"
+            echo "== $F =="
+            cat "$F" || { echo "::error::$F 缺失"; exit 1; }
+            grep -q 'experimental_sqm=1' "$F" \
+              || { echo "::error::$F 缺少 experimental_sqm=1，刷入后 SQM 仍会报 I/O error"; exit 1; }
+          done
+          echo "OK: experimental_sqm=1 已写入全部 $(( $(echo "$ROOTS" | wc -w) )) 个 rootfs"
 
       - name: 整理固件与 ZTE 插件产物
         if: success()
