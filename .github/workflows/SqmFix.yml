@@ -128,34 +128,6 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "== 最近 8 条 =="
           cat /tmp/recent.txt
-
-      - name: 注入 SEC 批次门铃补丁（258）
-        working-directory: zwrt
-        env:
-          # 补丁正文放在仓库的 .github/patches/ 下，避免把 176 行 diff 塞进 YAML
-          PATCH_URL: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.ref_name }}/.github/patches/258-crypto-zx279133-sec-batch-db.patch
-          PATCH_SHA256: 27dcf4a56f0d8efa78fb884386638ceb57b54880d58608186e6a49342e00552f
-        run: |
-          set -euo pipefail
-          D=target/linux/zte/patches-7.3
-          [ -d "$D" ] || { echo "::error::未找到 $D，源码结构可能已变更"; exit 1; }
-
-          F="$D/258-crypto-zx279133-sec-batch-db.patch"
-          echo "下载补丁: $PATCH_URL"
-          curl -fsSL --retry 3 --retry-delay 2 "$PATCH_URL" -o "$F"
-          echo "$PATCH_SHA256  $F" | sha256sum -c - || {
-            echo "::error::补丁校验失败（下载到的是 HTML 错误页或补丁已变更）"; exit 1; }
-
-          echo "== 补丁规模 =="
-          wc -l "$F"
-          echo "== 目标文件 =="
-          sed -n '1,2p' "$F"
-
-          # 258 改的是 257 之后的同一个文件：quilt 按文件名排序应用，257 必然先于 258
-          echo "== patches-7.3 末尾 =="
-          ls "$D" | sort | tail -6
-          echo "OK: 258 已放入补丁队列，内核 prepare 阶段会自动应用"
-
       - name: 获取北京时间(Asia/Shanghai)
         id: get_cst_date
         run: |
@@ -453,20 +425,6 @@ jobs:
             || { echo "::error::30-zte-npu 缺少 experimental_sqm=1，刷入后 SQM 仍会报 I/O error"; exit 1; }
           echo "OK: experimental_sqm=1 已写入固件"
 
-          echo "== 258 补丁生效性（已打补丁的内核源码）=="
-          K="$(ls build_dir/target-*/linux-*/drivers/crypto/zte/zx279133-ipsec.c 2>/dev/null | head -1 || true)"
-          if [ -z "$K" ]; then
-            echo "::warning::未找到 build_dir 里的 zx279133-ipsec.c，跳过 258 校验"
-          else
-            echo "源码: $K"
-            for m in db_batch pd1_db_rings lat_max_ns; do
-              grep -q "$m" "$K" \
-                || { echo "::error::258 未生效：$K 里没有 $m"; exit 1; }
-            done
-            grep -n 'module_param(db_batch' "$K"
-            echo "OK: 258 已应用到内核源码"
-          fi
-
       - name: 整理固件与 ZTE 插件产物
         if: success()
         working-directory: zwrt
@@ -544,7 +502,6 @@ jobs:
             🧩 插件：${{ inputs.plugins }}
             🆔 编译运行ID：${{ github.run_id }}
             🔧 已修复：kmod-zte-npu 注入 experimental_sqm=1（硬件 SQM 引擎）
-            🩹 内核补丁：258-crypto-zx279133-sec-batch-db（SEC 整批只敲一次门铃 + 入队/完成时延统计；运行时 db_batch=0 可回退）
 
             📦 源码提交：${{ env.ZWRT_SHA }} ${{ env.ZWRT_SUBJECT }}
             📝 中文说明：${{ inputs.note_zh || env.ZWRT_NOTE || '（自动翻译不可用，见英文标题）' }}
