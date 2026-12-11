@@ -213,22 +213,6 @@ jobs:
           fi
           DEV_COUNT=$(echo $DEV_LIST | wc -w)
           echo "本次构建机型(${DEV_COUNT}): $DEV_LIST"
-          DEV_LIST="$DEVICE"
-          if [ -n "${EXTRA_DEVICES:-}" ]; then
-            IFS=',' read -r -a EXTRA_ARR <<< "${EXTRA_DEVICES}"
-            for d in "${EXTRA_ARR[@]}"; do
-              d="$(echo "$d" | tr -d '[:space:]')"
-              [ -z "$d" ] && continue
-              case "$d" in
-                zte_zxslc-sr1010|zte_zxslc-sr1010-max|star_sg350h|zte_f7005mv3|zte_g7615) ;;
-                *) echo "::error::未知的额外机型: $d"; exit 1 ;;
-              esac
-              case ",$(echo $DEV_LIST | tr ' ' ',')," in *",$d,"*) continue ;; esac
-              DEV_LIST="$DEV_LIST $d"
-            done
-          fi
-          DEV_COUNT=$(echo $DEV_LIST | wc -w)
-          echo "本次构建机型(${DEV_COUNT}): $DEV_LIST"
 
           if [ "${INITRAMFS}" = "true" ]; then INIT_Y=y; else INIT_Y=n; fi
 
@@ -243,15 +227,7 @@ jobs:
                 echo "CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_${d}=y"
               done
             else
-              if [ "${DEV_COUNT:-1}" -gt 1 ]; then
-              echo "CONFIG_TARGET_MULTI_PROFILE=y"
-              echo "CONFIG_TARGET_PER_DEVICE_ROOTFS=y"
-              for d in $DEV_LIST; do
-                echo "CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_${d}=y"
-              done
-            else
               echo "CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y"
-            fi
             fi
           } > .config
 
