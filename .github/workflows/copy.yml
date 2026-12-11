@@ -14,18 +14,11 @@ on:
           - 'star_sg350h'
           - 'zte_f7005mv3'
           - 'zte_g7615'
-      extra_device:
-        description: '额外机型（可选，和上面的机型在同一次构建里一起编）'
-        type: choice
+      extra_devices:
+        description: '额外机型（可填多个，逗号分隔，例：zte_zxslc-sr1010,zte_g7615；留空=只编上面那个）'
+        type: string
         required: false
-        default: 'none'
-        options:
-          - 'none'
-          - 'zte_zxslc-sr1010'
-          - 'zte_zxslc-sr1010-max'
-          - 'star_sg350h'
-          - 'zte_f7005mv3'
-          - 'zte_g7615'
+        default: ''
       plugins:
         description: '插件包名（逗号分隔）'
         type: string
@@ -58,7 +51,7 @@ jobs:
     timeout-minutes: 350
     env:
       DEVICE: ${{ inputs.device }}
-      EXTRA_DEVICE: ${{ inputs.extra_device }}
+      EXTRA_DEVICES: ${{ inputs.extra_devices }}
       PLUGINS: ${{ inputs.plugins }}
       INITRAMFS: ${{ inputs.initramfs }}
 
@@ -189,11 +182,22 @@ jobs:
             zte_zxslc-sr1010|zte_zxslc-sr1010-max|star_sg350h|zte_f7005mv3|zte_g7615) ;;
             *) echo "::error::未知机型: $DEVICE"; exit 1 ;;
           esac
-          case "${EXTRA_DEVICE:-none}" in
-            none|'') ;;
-            zte_zxslc-sr1010|zte_zxslc-sr1010-max|star_sg350h|zte_f7005mv3|zte_g7615) ;;
-            *) echo "::error::未知的额外机型: $EXTRA_DEVICE"; exit 1 ;;
-          esac
+          DEV_LIST="$DEVICE"
+          if [ -n "${EXTRA_DEVICES:-}" ]; then
+            IFS=',' read -r -a EXTRA_ARR <<< "${EXTRA_DEVICES}"
+            for d in "${EXTRA_ARR[@]}"; do
+              d="$(echo "$d" | tr -d '[:space:]')"
+              [ -z "$d" ] && continue
+              case "$d" in
+                zte_zxslc-sr1010|zte_zxslc-sr1010-max|star_sg350h|zte_f7005mv3|zte_g7615) ;;
+                *) echo "::error::未知的额外机型: $d"; exit 1 ;;
+              esac
+              case ",$(echo $DEV_LIST | tr ' ' ',')," in *",$d,"*) continue ;; esac
+              DEV_LIST="$DEV_LIST $d"
+            done
+          fi
+          DEV_COUNT=$(echo $DEV_LIST | wc -w)
+          echo "本次构建机型(${DEV_COUNT}): $DEV_LIST"
 
           if [ "${INITRAMFS}" = "true" ]; then INIT_Y=y; else INIT_Y=n; fi
 
@@ -201,11 +205,12 @@ jobs:
             echo "CONFIG_TARGET_zte=y"
             echo "CONFIG_TARGET_zte_zx279133=y"
             echo "CONFIG_TARGET_ROOTFS_INITRAMFS=${INIT_Y}"
-            if [ -n "${EXTRA_DEVICE:-}" ] && [ "${EXTRA_DEVICE}" != "none" ] && [ "${EXTRA_DEVICE}" != "${DEVICE}" ]; then
+            if [ "${DEV_COUNT:-1}" -gt 1 ]; then
               echo "CONFIG_TARGET_MULTI_PROFILE=y"
               echo "CONFIG_TARGET_PER_DEVICE_ROOTFS=y"
-              echo "CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_${DEVICE}=y"
-              echo "CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_${EXTRA_DEVICE}=y"
+              for d in $DEV_LIST; do
+                echo "CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_${d}=y"
+              done
             else
               echo "CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y"
             fi
