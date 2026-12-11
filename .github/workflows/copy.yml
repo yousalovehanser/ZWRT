@@ -313,7 +313,34 @@ jobs:
           printf 'npu vlan_offload=1 experimental_sqm=1\n' > files/etc/modules.d/30-zte-npu
           echo "files 覆盖层: $(cat files/etc/modules.d/30-zte-npu)"
 
+          # ===== RS 数据面 TPROXY 内核能力：nft_socket / nft_tproxy =====
+          # config-7.x 默认把这两组符号全关，后果是：
+          #   1) kmod-nft-socket / kmod-nft-tproxy 无包可编，luci-app-prism-rs 的 apk 依赖永远装不上；
+          #   2) prism-rs 的 hybrid(TPROXY) 数据面在 nft -f 阶段报
+          #      "socket transparent 1 ... Could not process rule: No such file or directory"，
+          #      每次启动静默回退 tun（面板写着 hybrid，实际一直是 tun）。
+          KCFG="$(ls -1 target/linux/generic/config-* 2>/dev/null | sort -V | tail -1)"
+          if [ -z "$KCFG" ] || [ ! -f "$KCFG" ]; then
+            echo "::error::未找到 target/linux/generic/config-*"
+            exit 1
+          fi
+          echo "内核配置：$KCFG"
+          for sym in NFT_SOCKET NFT_TPROXY NF_SOCKET_IPV4 NF_SOCKET_IPV6 NF_TPROXY_IPV4 NF_TPROXY_IPV6; do
+            sed -i "s|^# CONFIG_${sym} is not set$|CONFIG_${sym}=m|" "$KCFG"
+            grep -qE "^CONFIG_${sym}=m$" "$KCFG" || echo "CONFIG_${sym}=m" >> "$KCFG"
+            grep -qE "^CONFIG_${sym}=m$" "$KCFG" || { echo "::error::CONFIG_${sym} 注入失败"; exit 1; }
+          done
+          grep -nE "^CONFIG_(NFT_SOCKET|NFT_TPROXY|NF_SOCKET_IPV4|NF_SOCKET_IPV6|NF_TPROXY_IPV4|NF_TPROXY_IPV6)=m$" "$KCFG"
+          # 让两个 kmod 随固件打包（同时满足 luci-app-prism-rs 的 apk 依赖）
+          for pkg in kmod-nft-socket kmod-nft-tproxy; do
+            grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config || echo "CONFIG_PACKAGE_${pkg}=y" >> .config
+          done
           make defconfig
+
+          for pkg in kmod-nft-socket kmod-nft-tproxy; do
+            grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config \
+              || echo "::warning title=kmod 未进固件::${pkg} 未出现在 .config（依赖可能未满足）"
+          done
 
           echo "== 生效的机型 =="
           grep -E '^CONFIG_TARGET_zte_zx279133_DEVICE_[A-Za-z0-9_-]+=y' .config
