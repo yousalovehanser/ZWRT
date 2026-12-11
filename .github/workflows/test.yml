@@ -9,11 +9,26 @@ on:
         required: true
         default: 'star_sg350h'
         options:
+          - 'star_sg350h'
           - 'zte_zxslc-sr1010'
           - 'zte_zxslc-sr1010-max'
-          - 'star_sg350h'
           - 'zte_f7005mv3'
+          - 'zte_f7005tv3'
+          - 'zte_f7015tv3'
+          - 'zte_f7015uv3b'
+          - 'zte_f7615uv3b'
           - 'zte_g7615'
+          - 'zte_g7615av5'
+          - 'zte_g7615v2'
+          - 'zte_g7715v5'
+          - 'cmdc_hx5-9salite'
+          - 'skyworth_sk-d840n'
+          - 'skyworth_sk-d849n-cu'
+      extra_devices:
+        description: '额外机型，可填多个用逗号分隔。全部可选：star_sg350h,zte_zxslc-sr1010,zte_zxslc-sr1010-max,zte_f7005mv3,zte_f7005tv3,zte_f7015tv3,zte_f7015uv3b,zte_f7615uv3b,zte_g7615,zte_g7615av5,zte_g7615v2,zte_g7715v5,cmdc_hx5-9salite,skyworth_sk-d840n,skyworth_sk-d849n-cu（留空=只编上面的 device）'
+        type: string
+        required: false
+        default: ''
       plugins:
         description: '插件包名（逗号分隔）'
         type: string
@@ -60,6 +75,8 @@ jobs:
     timeout-minutes: 350
     env:
       DEVICE: ${{ inputs.device }}
+      EXTRA_DEVICES: ${{ inputs.extra_devices }}
+      ALL_DEVICES: "star_sg350h zte_zxslc-sr1010 zte_zxslc-sr1010-max zte_f7005mv3 zte_f7005tv3 zte_f7015tv3 zte_f7015uv3b zte_f7615uv3b zte_g7615 zte_g7615av5 zte_g7615v2 zte_g7715v5 cmdc_hx5-9salite skyworth_sk-d840n skyworth_sk-d849n-cu"
       PLUGINS: ${{ inputs.plugins }}
       INITRAMFS: ${{ inputs.initramfs }}
 
@@ -289,17 +306,42 @@ jobs:
         run: |
           set -euo pipefail
 
-          case "$DEVICE" in
-            zte_zxslc-sr1010|zte_zxslc-sr1010-max|star_sg350h|zte_f7005mv3|zte_g7615) ;;
-            *) echo "::error::未知机型: $DEVICE"; exit 1 ;;
+          case " $ALL_DEVICES " in
+            *" $DEVICE "*) ;;
+            *) echo "::error::未知机型: $DEVICE（可选：$ALL_DEVICES）"; exit 1 ;;
           esac
+
+          DEV_LIST="$DEVICE"
+          if [ -n "${EXTRA_DEVICES:-}" ]; then
+            IFS=',' read -r -a EXTRA_ARR <<< "${EXTRA_DEVICES}"
+            for d in "${EXTRA_ARR[@]}"; do
+              d="$(echo "$d" | tr -d '[:space:]')"
+              [ -z "$d" ] && continue
+              case " $ALL_DEVICES " in
+                *" $d "*) ;;
+                *) echo "::error::未知的额外机型: $d（可选：$ALL_DEVICES）"; exit 1 ;;
+              esac
+              case ",$(echo $DEV_LIST | tr ' ' ',')," in *",$d,"*) continue ;; esac
+              DEV_LIST="$DEV_LIST $d"
+            done
+          fi
+          DEV_COUNT=$(echo $DEV_LIST | wc -w)
+          echo "本次构建机型(${DEV_COUNT}): $DEV_LIST"
 
           if [ "${INITRAMFS}" = "true" ]; then INIT_Y=y; else INIT_Y=n; fi
 
           {
             echo "CONFIG_TARGET_zte=y"
             echo "CONFIG_TARGET_zte_zx279133=y"
-            echo "CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y"
+            if [ "${DEV_COUNT:-1}" -gt 1 ]; then
+              echo "CONFIG_TARGET_MULTI_PROFILE=y"
+              echo "CONFIG_TARGET_PER_DEVICE_ROOTFS=y"
+              for d in $DEV_LIST; do
+                echo "CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_${d}=y"
+              done
+            else
+              echo "CONFIG_TARGET_zte_zx279133_DEVICE_${DEVICE}=y"
+            fi
             echo "CONFIG_TARGET_ROOTFS_INITRAMFS=${INIT_Y}"
           } > .config
 
@@ -620,17 +662,19 @@ jobs:
         working-directory: zwrt
         run: |
           set -euo pipefail
-          ROOT="$(ls -d build_dir/target-*/root-* 2>/dev/null | head -1 || true)"
-          if [ -z "$ROOT" ]; then
+          ROOTS="$(ls -d build_dir/target-*/root-* 2>/dev/null || true)"
+          if [ -z "$ROOTS" ]; then
             echo "::error::未找到 rootfs 暂存目录，无法校验"
             exit 1
           fi
-          F="$ROOT/etc/modules.d/30-zte-npu"
-          echo "== $F =="
-          cat "$F" || { echo "::error::固件内缺少 $F"; exit 1; }
-          grep -q 'experimental_sqm=1' "$F" \
-            || { echo "::error::30-zte-npu 缺少 experimental_sqm=1，刷入后 SQM 仍会报 I/O error"; exit 1; }
-          echo "OK: experimental_sqm=1 已写入固件"
+          for ROOT in $ROOTS; do
+            F="$ROOT/etc/modules.d/30-zte-npu"
+            echo "== $F =="
+            cat "$F" || { echo "::error::$F 缺失"; exit 1; }
+            grep -q 'experimental_sqm=1' "$F" \
+              || { echo "::error::$F 缺少 experimental_sqm=1，刷入后 SQM 仍会报 I/O error"; exit 1; }
+          done
+          echo "OK: experimental_sqm=1 已写入全部 $(echo "$ROOTS" | wc -w) 个 rootfs"
 
           echo "== 内核 TLS 设备框架（构建期内核 .config）=="
           KC="$(ls build_dir/target-*/linux-*/linux-*/.config 2>/dev/null | head -1 || true)"
