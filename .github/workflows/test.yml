@@ -29,6 +29,14 @@ on:
         type: string
         required: false
         default: ''
+      zwrt_ref:
+        description: '上游源码分支：master=稳定版，next=v3.0 测试分支'
+        type: choice
+        required: false
+        default: 'master'
+        options:
+          - 'master'
+          - 'next'
 
 permissions:
   contents: write
@@ -40,7 +48,7 @@ concurrency:
 
 env:
   REPO_URL: https://github.com/fxfall/ZWRT.git
-  REPO_BRANCH: master
+  REPO_BRANCH: ${{ inputs.zwrt_ref }}
   MWAN3_REPO: https://github.com/dl12345/mwan3.git
   MWAN3_LUCI_REPO: https://github.com/dl12345/luci-app-mwan3.git
   MWAN3_BRANCH: openwrt-25.12
