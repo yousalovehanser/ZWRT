@@ -333,3 +333,19 @@
 &usb2 {
 	status = "okay";
 };
+
+/ {
+	reserved-memory {
+		/* pstore/ramoops: DDR 中部留 1MB 崩溃现场，硬复位后 /sys/fs/pstore 仍可读 */
+		ramoops@88000000 {
+			compatible = "ramoops";
+			reg = <0x0 0x88000000 0x0 0x00100000>;
+			record-size = <0x00020000>;
+			console-size = <0x00080000>;
+			pmsg-size = <0x00020000>;
+			ftrace-size = <0x00000000>;
+			ecc-size = <0x0>;
+			no-map;
+		};
+	};
+};

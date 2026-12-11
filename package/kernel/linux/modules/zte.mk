@@ -14,7 +14,7 @@ define KernelPackage/zte-npu
   KCONFIG:=CONFIG_ZTE_ZX279133_ETH=m
   FILES:=$(LINUX_DIR)/drivers/net/ethernet/zte/npu.ko
   AUTOLOAD:=$(call AutoLoad,30,npu,1)
-  MODPARAMS.npu:=vlan_offload=$(if $(CONFIG_ZTE_NPU_VLAN_OFFLOAD),1,0)
+  MODPARAMS.npu:=vlan_offload=$(if $(CONFIG_ZTE_NPU_VLAN_OFFLOAD),1,0) experimental_sqm=1
 endef
 
 define KernelPackage/zte-npu/config

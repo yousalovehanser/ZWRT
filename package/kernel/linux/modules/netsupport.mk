@@ -1081,7 +1081,7 @@ define KernelPackage/tls
   SUBMENU:=$(NETWORK_SUPPORT_MENU)
   TITLE:=In-kernel TLS Support
   KCONFIG:=CONFIG_TLS \
-	CONFIG_TLS_DEVICE=n
+	CONFIG_TLS_DEVICE=y
   FILES:=$(LINUX_DIR)/net/tls/tls.ko
   AUTOLOAD:=$(call AutoProbe,tls)
 endef
