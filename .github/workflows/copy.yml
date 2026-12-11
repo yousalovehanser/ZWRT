@@ -29,9 +29,6 @@ on:
         type: string
         required: false
         default: ''
-        type: string
-        required: false
-        default: ''
       plugins:
         description: '插件包名（逗号分隔）'
         type: string
