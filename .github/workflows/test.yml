@@ -154,6 +154,20 @@ jobs:
           echo "== 最近 8 条 =="
           cat /tmp/recent.txt
 
+      - name: 拉取本仓库自加的 luci-app-npu（上游 fxfall 没有这个包）
+        run: |
+          set -eu
+          URL="https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          rm -rf /tmp/zwrt-own
+          git clone --depth 1 --filter=blob:none --sparse "$URL" /tmp/zwrt-own
+          git -C /tmp/zwrt-own sparse-checkout set package/zte/luci-app-npu
+          test -f /tmp/zwrt-own/package/zte/luci-app-npu/Makefile || { echo "::error::本仓库里没有 package/zte/luci-app-npu"; exit 1; }
+          rm -rf zwrt/package/zte/luci-app-npu
+          mkdir -p zwrt/package/zte
+          cp -a /tmp/zwrt-own/package/zte/luci-app-npu zwrt/package/zte/luci-app-npu
+          echo "=== 已并入 luci-app-npu（上游 fxfall 无此包）==="
+          find zwrt/package/zte/luci-app-npu -type f
+
       - name: 注入 SEC 批次门铃补丁（258）
         working-directory: zwrt
         env:
