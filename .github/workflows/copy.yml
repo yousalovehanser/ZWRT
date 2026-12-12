@@ -196,7 +196,7 @@ jobs:
           echo "开始拉取 handoff 源码..."
           rm -rf package/luci-app-handoff
           
-          if git clone --depth=1 https://github.com/r1172464137/luci-app-handoff.git package/luci-app-handoff; then
+          if git clone --depth=1 https://github.com/yousalovehanser/luci-app-handoff.git package/luci-app-handoff; then
             echo "handoff 源码拉取成功"
           else
             echo "::warning::handoff 源码拉取失败，请检查仓库地址"
