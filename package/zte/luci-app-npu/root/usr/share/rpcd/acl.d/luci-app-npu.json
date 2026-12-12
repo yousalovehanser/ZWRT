@@ -1,0 +1,10 @@
+{
+	"luci-app-npu": {
+		"description": "Grant access to the ZX279133 NPU offload status page",
+		"read": {
+			"ubus": {
+				"luci.npu": [ "status" ]
+			}
+		}
+	}
+}

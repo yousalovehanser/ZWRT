@@ -1,0 +1,13 @@
+{
+	"admin/status/npu": {
+		"title": "NPU 加速",
+		"order": 55,
+		"action": {
+			"type": "view",
+			"path": "status/npu"
+		},
+		"depends": {
+			"acl": [ "luci-app-npu" ]
+		}
+	}
+}

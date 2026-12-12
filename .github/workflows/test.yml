@@ -373,6 +373,7 @@ jobs:
             echo "CONFIG_PACKAGE_kmod-nft-core=y" >> .config
             echo "CONFIG_PACKAGE_nftables-json=y" >> .config
             echo "CONFIG_PACKAGE_rpcd-mod-ucode=y" >> .config
+echo "CONFIG_PACKAGE_luci-app-npu=y" >> .config
             echo "CONFIG_PACKAGE_ip-full=y" >> .config
           fi
 

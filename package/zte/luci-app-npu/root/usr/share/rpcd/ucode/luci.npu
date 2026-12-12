@@ -1,0 +1,158 @@
+#!/usr/bin/ucode
+'use strict';
+
+// luci.npu: ZX279133 NPPT 硬件卸载状态，供 luci-app-npu 使用。
+//
+// 数据源：kmod-zte-fnoffload 的 debugfs 控制文件
+//   /sys/kernel/debug/zte-fnoffload-<dev>/control
+// 写 "summary" 后回读，驱动侧为 O(1) 位图统计，不遍历 zx279133-flows-*。
+//
+// 与 ZWRT 现有固件（master / next，kernel 7.3）的 320-net-zx279133-npu-interfaces.patch
+// 输出格式对齐：
+//   rc=0 debug_api=1 live=u
+//   submitted=u tun4in6=u retired=u refused=u uncertain=u ikey=u/u stat=u/u age=u/u ddr=u/u full_zcam=u hardware_reads=0
+//   stat_groups=u stats_mode=endpoint-shared ...
+// 未打 998-diag-summary-zcam 补丁时没有 zcam=u/u，ZCAM 只能给出下限（multi + full）。
+
+import { glob, open, readfile } from 'fs';
+
+const ZCAM_TOTAL = 5120;		// 4 块 × 5 组 × 256 槽
+const FULL_ZCAM_THRESHOLD = 256;	// 超过该阈值后 full 表项溢出到 DDR
+
+function find_ctrl() {
+	let paths = glob('/sys/kernel/debug/zte-fnoffload-*/control');
+
+	return (type(paths) == 'array' && length(paths) > 0) ? paths[0] : null;
+}
+
+function query_summary(ctrl) {
+	for (let attempt = 0; attempt < 2; attempt++) {
+		let fd = open(ctrl, 'r+');
+		if (!fd)
+			return null;
+
+		let w = fd.write('summary');
+		fd.flush();
+		let raw = (w != null && w > 0) ? fd.read('all') : null;
+		fd.close();
+
+		if (type(raw) == 'string' && length(trim(raw)) > 0)
+			return raw;
+	}
+
+	return null;
+}
+
+function kv(text) {
+	let res = {};
+
+	if (type(text) != 'string')
+		return res;
+
+	let tokens = split(trim(text), /[ \t\r\n]+/);
+	for (let tok in tokens) {
+		let at = index(tok, '=');
+		if (at > 0)
+			res[substr(tok, 0, at)] = substr(tok, at + 1);
+	}
+
+	return res;
+}
+
+function num(v, dflt) {
+	let n = int(v);
+
+	return (n != null && n >= 0) ? n : (dflt ?? 0);
+}
+
+function pair(v, dflt_total) {
+	let parts = split(v ?? '', '/');
+
+	return {
+		used: num(parts[0]),
+		total: num(parts[1], dflt_total ?? 0)
+	};
+}
+
+function devname(ctrl) {
+	let parts = split(ctrl, '/');
+	let dir = parts[length(parts) - 2] ?? '';
+
+	return replace(dir, /^zte-fnoffload-/, '');
+}
+
+function status() {
+	let ctrl = find_ctrl();
+	let raw = ctrl ? query_summary(ctrl) : null;
+	let st = {
+		ok: type(raw) == 'string' && length(trim(raw)) > 0,
+		ctrl: ctrl ?? '',
+		dev: ctrl ? devname(ctrl) : '',
+		kernel: trim(readfile('/proc/sys/kernel/osrelease') ?? ''),
+		submitted: 0,
+		tun4in6: 0,
+		retired: 0,
+		refused: 0,
+		uncertain: 0,
+		full_zcam: 0,
+		full_zcam_threshold: FULL_ZCAM_THRESHOLD,
+		full_zcam_fallback: 0,
+		stat_groups: 0,
+		ikey: { used: 0, total: 4096 },
+		stat: { used: 0, total: 1024 },
+		age: { used: 0, total: 253952 },
+		ddr: { used: 0, total: 262144 },
+		zcam: { used: 0, total: ZCAM_TOTAL },
+		zcam_exact: false,
+		zcam_hosts: null,
+		conntrack: 0,
+		conntrack_max: 0
+	};
+
+	if (st.ok) {
+		let f = kv(raw);
+
+		st.submitted = num(f.submitted);
+		st.tun4in6 = num(f.tun4in6);
+		st.retired = num(f.retired);
+		st.refused = num(f.refused);
+		st.uncertain = num(f.uncertain);
+		st.full_zcam = num(f.full_zcam);
+		st.full_zcam_fallback = (st.full_zcam > FULL_ZCAM_THRESHOLD)
+			? (st.full_zcam - FULL_ZCAM_THRESHOLD) : 0;
+		st.stat_groups = num(f.stat_groups);
+
+		st.ikey = pair(f.ikey, 4096);
+		st.stat = pair(f.stat, 1024);
+		st.age = pair(f.age, 253952);
+		st.ddr = pair(f.ddr, 262144);
+
+		let zcam_flows = st.ikey.used + st.full_zcam;
+
+		if (f.zcam) {
+			st.zcam = pair(f.zcam, ZCAM_TOTAL);
+			st.zcam_exact = true;
+			st.zcam_hosts = (st.zcam.used > zcam_flows)
+				? (st.zcam.used - zcam_flows) : 0;
+		} else {
+			st.zcam = { used: zcam_flows, total: ZCAM_TOTAL };
+			st.zcam_exact = false;
+			st.zcam_hosts = null;
+		}
+	}
+
+	st.conntrack = num(readfile('/proc/sys/net/netfilter/nf_conntrack_count'));
+	st.conntrack_max = num(readfile('/proc/sys/net/netfilter/nf_conntrack_max'));
+
+	return st;
+}
+
+const methods = {
+	status: {
+		call: function() {
+			return status();
+		}
+	}
+};
+
+return { 'luci.npu': methods };
