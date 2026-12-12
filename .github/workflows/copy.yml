@@ -252,11 +252,13 @@ jobs:
           echo "CONFIG_PACKAGE_luci-i18n-vantage-traffic-zh-cn=y" >> .config
           
           # === mwan3 多拨负载均衡运行时依赖 ===
+            # === ZX279133 NPU 卸载状态页（只依赖 luci-base + ucode-mod-fs，与插件选择无关）===
+            echo "CONFIG_PACKAGE_luci-app-npu=y" >> .config
+
           if echo ",${PLUGINS:-}," | grep -q "mwan3" && [ "${MWAN3_AVAILABLE:-true}" != "false" ]; then
             echo "CONFIG_PACKAGE_kmod-nft-core=y" >> .config
             echo "CONFIG_PACKAGE_nftables-json=y" >> .config
             echo "CONFIG_PACKAGE_rpcd-mod-ucode=y" >> .config
-            echo "CONFIG_PACKAGE_luci-app-npu=y" >> .config
             echo "CONFIG_PACKAGE_ip-full=y" >> .config
           fi
 
