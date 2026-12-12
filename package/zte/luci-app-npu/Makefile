@@ -13,10 +13,21 @@ LUCI_DEPENDS:=+luci-base +ucode-mod-fs
 LUCI_PKGARCH:=all
 
 PKG_VERSION:=1.1.0
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 PKG_MAINTAINER:=yousalovehanser
 PKG_LICENSE:=GPL-2.0-only
 
 include $(TOPDIR)/feeds/luci/luci.mk
+
+# 装完让 rpcd 重新扫描 /usr/share/rpcd/ucode，否则 ubus 里看不到 luci.npu
+define Package/luci-app-npu/postinst
+#!/bin/sh
+if [ -z "$${IPKG_INSTROOT}" ]; then
+	chmod 755 /usr/share/rpcd/ucode/luci.npu 2>/dev/null
+	/etc/init.d/rpcd restart >/dev/null 2>&1
+	rm -f /tmp/luci-indexcache* 2>/dev/null
+fi
+exit 0
+endef
 
 # call BuildPackage - OpenWrt buildroot signature
