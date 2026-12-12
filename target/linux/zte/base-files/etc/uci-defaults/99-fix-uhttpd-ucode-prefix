@@ -1,0 +1,12 @@
+#!/bin/sh
+# ZWRT: LuCI 25.12 为 ucode 实现，uhttpd 必须走 ucode_prefix。
+# 仓库默认 /etc/config/uhttpd 曾指向 Lua handler (/usr/lib/lua/luci/sgi/uhttpd.lua)，
+# 该文件不存在，导致 /cgi-bin/luci 及所有管理页 403。
+# 这里在首次启动 / 升级后自动修正旧配置（新建镜像的默认配置已在包内改好）。
+[ -f /etc/config/uhttpd ] || exit 0
+grep -q 'lua_prefix' /etc/config/uhttpd || exit 0
+[ -f /usr/lib/lua/luci/sgi/uhttpd.lua ] && exit 0
+sed -i "s#^[[:space:]]*list lua_prefix.*#\tlist ucode_prefix '/cgi-bin/luci=/usr/lib/ucode/luci'#" /etc/config/uhttpd
+uci -q commit uhttpd
+/etc/init.d/uhttpd restart >/dev/null 2>&1
+exit 0
