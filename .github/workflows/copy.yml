@@ -119,7 +119,11 @@ jobs:
           [ -f "$F" ] || { echo "ERROR: 找不到 $F"; exit 1; }
           sed -i "s|^DISTRIB_DESCRIPTION=.*|DISTRIB_DESCRIPTION='%D %V %C (编译 ${STAMP})'|" "$F"
           grep -q "(编译 ${STAMP})" "$F" || { echo "ERROR: DISTRIB_DESCRIPTION 注入失败"; exit 1; }
-          grep -q '^DISTRIB_BUILDDATE=' "$F" || echo "DISTRIB_BUILDDATE='${STAMP}'" >> "$F"
+          if grep -q '^DISTRIB_BUILDDATE=' "$F"; then
+            sed -i "s|^DISTRIB_BUILDDATE=.*|DISTRIB_BUILDDATE='${STAMP}'|" "$F"
+          else
+            echo "DISTRIB_BUILDDATE='${STAMP}'" >> "$F"
+          fi
 
           # 2) /usr/lib/os-release —— LuCI 概览页「固件版本」真正读的字段（procd 解析后经 ubus system board 下发）
           O=package/base-files/files/usr/lib/os-release
@@ -138,8 +142,14 @@ jobs:
       - name: 克隆 Vantage 主题及仪表盘（包含流量统计插件）
         working-directory: zwrt
         run: |
-          rm -rf package/luci-theme-vantage
-          git clone --depth=1 https://github.com/anothaDev/luci-theme-vantage.git package/luci-theme-vantage
+          if [ ! -d package/luci-theme-vantage/.git ]; then
+            rm -rf package/luci-theme-vantage
+            git clone --depth=1 https://github.com/anothaDev/luci-theme-vantage.git package/luci-theme-vantage \
+              || git clone --depth=1 https://ghfast.top/https://github.com/anothaDev/luci-theme-vantage.git package/luci-theme-vantage \
+              || { echo "ERROR: vantage theme clone failed"; exit 1; }
+          else
+            echo "vantage theme exists, skip clone"
+          fi
           echo "=== 检查 Vantage 源码结构 ==="
           ls -la package/luci-theme-vantage/
 
