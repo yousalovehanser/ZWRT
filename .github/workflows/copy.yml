@@ -325,7 +325,7 @@ jobs:
           echo "option cert '/etc/uhttpd.crt'" >> "$HTTPD_FILE"
           echo "option key '/etc/uhttpd.key'" >> "$HTTPD_FILE"
           echo "option cgi_prefix '/cgi-bin'" >> "$HTTPD_FILE"
-          echo "list lua_prefix '/cgi-bin/luci=/usr/lib/lua/luci/sgi/uhttpd.lua'" >> "$HTTPD_FILE"
+          echo "list ucode_prefix '/cgi-bin/luci=/usr/lib/ucode/luci'" >> "$HTTPD_FILE"
           echo "option script_timeout '60'" >> "$HTTPD_FILE"
           echo "option network_timeout '30'" >> "$HTTPD_FILE"
           echo "option http_keepalive '20'" >> "$HTTPD_FILE"
