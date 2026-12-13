@@ -1,0 +1,8 @@
+#!/bin/sh
+# RS 数据面固定 hybrid：镜像首启兜底（没装 prism-rs 直接退出）
+[ -f /etc/config/prism_rs ] || exit 0
+cur="$(uci -q get prism_rs.config.dataplane_mode)"
+[ "$cur" = "hybrid" ] || uci set prism_rs.config.dataplane_mode=hybrid
+uci commit prism_rs 2>/dev/null
+logger -t prism-rs "dataplane_mode fixed to hybrid by image default"
+exit 0
