@@ -1,8 +1,13 @@
 #!/bin/sh
-# RS 数据面固定 hybrid：镜像首启兜底（没装 prism-rs 直接退出）
+# RS 数据面：router 默认 hybrid；gateway 只能 tun（start-gateway.sh 只有 tun 会建 prism0）
 [ -f /etc/config/prism_rs ] || exit 0
+role="$(uci -q get prism_rs.config.role)"
 cur="$(uci -q get prism_rs.config.dataplane_mode)"
-[ "$cur" = "hybrid" ] || uci set prism_rs.config.dataplane_mode=hybrid
+if [ "$role" = "gateway" ]; then
+	[ "$cur" = "tun" ] || uci set prism_rs.config.dataplane_mode=tun
+else
+	[ "$cur" = "hybrid" ] || uci set prism_rs.config.dataplane_mode=hybrid
+fi
 uci commit prism_rs 2>/dev/null
-logger -t prism-rs "dataplane_mode fixed to hybrid by image default"
+logger -t prism-rs "dataplane_mode: role=$role mode=$(uci -q get prism_rs.config.dataplane_mode)"
 exit 0
