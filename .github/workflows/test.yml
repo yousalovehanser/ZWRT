@@ -589,6 +589,30 @@ jobs:
           for pkg in kmod-nft-socket kmod-nft-tproxy; do
             grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config || echo "CONFIG_PACKAGE_${pkg}=y" >> .config
           done
+          # ===== RS 数据面固定为 hybrid（TCP 走 TPROXY 零拷贝，实测比 tun 快约 34%）=====
+          # 1) 若树里带了 luci-app-prism-rs，直接把它的默认值改成 hybrid
+          if [ -d package/luci-app-prism-rs ]; then
+            UDF=$(find package/luci-app-prism-rs -name 99-prism-rs-defaults | head -1)
+            if [ -n "$UDF" ]; then
+              sed -i 's|^add_if_missing dataplane_mode tun$|add_if_missing dataplane_mode hybrid|' "$UDF"
+              sed -i 's|uci set prism_rs\.config\.dataplane_mode=tun|uci set prism_rs.config.dataplane_mode=hybrid|' "$UDF"
+            fi
+            CTLF=$(find package/luci-app-prism-rs -name prism-rs-ctl | head -1)
+            if [ -n "$CTLF" ]; then
+              sed -i 's|config_get CFG_DATAPLANE_MODE config dataplane_mode "tun"|config_get CFG_DATAPLANE_MODE config dataplane_mode "hybrid"|' "$CTLF"
+            fi
+          fi
+          # 2) 兜底：首次启动把已有 prism_rs 配置纠到 hybrid（没装 RS 时脚本自己退出）
+          mkdir -p files/etc/uci-defaults
+          printf '%s\n' '#!/bin/sh' \
+            '[ -f /etc/config/prism_rs ] || exit 0' \
+            'cur="$(uci -q get prism_rs.config.dataplane_mode)"' \
+            '[ "$cur" = "hybrid" ] || uci set prism_rs.config.dataplane_mode=hybrid' \
+            'uci commit prism_rs 2>/dev/null' \
+            'logger -t prism-rs "dataplane_mode fixed to hybrid by image default"' \
+            'exit 0' > files/etc/uci-defaults/99-rs-hybrid
+          chmod 755 files/etc/uci-defaults/99-rs-hybrid
+          echo "RS 数据面默认：hybrid"
           make defconfig
 
           for pkg in kmod-nft-socket kmod-nft-tproxy; do
