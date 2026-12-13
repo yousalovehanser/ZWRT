@@ -419,13 +419,21 @@ jobs:
           fi
           # 2) 兜底：首次启动把已有 prism_rs 配置纠到 hybrid（没装 RS 时脚本自己退出）
           mkdir -p files/etc/uci-defaults
-          printf '%s\n' '#!/bin/sh' \
-            '[ -f /etc/config/prism_rs ] || exit 0' \
-            'cur="$(uci -q get prism_rs.config.dataplane_mode)"' \
-            '[ "$cur" = "hybrid" ] || uci set prism_rs.config.dataplane_mode=hybrid' \
-            'uci commit prism_rs 2>/dev/null' \
-            'logger -t prism-rs "dataplane_mode fixed to hybrid by image default"' \
-            'exit 0' > files/etc/uci-defaults/99-rs-hybrid
+          cat > files/etc/uci-defaults/99-rs-hybrid <<'EOF'
+          #!/bin/sh
+          # RS 数据面：router 默认 hybrid；gateway 只能 tun（start-gateway.sh 只有 tun 会建 prism0）
+          [ -f /etc/config/prism_rs ] || exit 0
+          role="$(uci -q get prism_rs.config.role)"
+          cur="$(uci -q get prism_rs.config.dataplane_mode)"
+          if [ "$role" = "gateway" ]; then
+          	[ "$cur" = "tun" ] || uci set prism_rs.config.dataplane_mode=tun
+          else
+          	[ "$cur" = "hybrid" ] || uci set prism_rs.config.dataplane_mode=hybrid
+          fi
+          uci commit prism_rs 2>/dev/null
+          logger -t prism-rs "dataplane_mode: role=$role mode=$(uci -q get prism_rs.config.dataplane_mode)"
+          exit 0
+          EOF
           chmod 755 files/etc/uci-defaults/99-rs-hybrid
           echo "RS 数据面默认：hybrid"
           make defconfig
