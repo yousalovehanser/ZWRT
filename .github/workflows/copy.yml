@@ -153,6 +153,60 @@ jobs:
           echo "=== 检查 Vantage 源码结构 ==="
           ls -la package/luci-theme-vantage/
 
+      - name: 切换默认主题为 Lusion（移除 Bootstrap/Design）
+        working-directory: zwrt
+        run: |
+          set -eu
+          # 拉取自有 Lusion 主题 fork
+          if [ ! -d package/luci-theme-lusion/.git ]; then
+            rm -rf package/luci-theme-lusion
+            git clone --depth=1 https://github.com/yousalovehanser/luci-theme-lusion.git package/luci-theme-lusion \
+              || git clone --depth=1 https://ghfast.top/https://github.com/yousalovehanser/luci-theme-lusion.git package/luci-theme-lusion \
+              || { echo "ERROR: lusion theme clone failed"; exit 1; }
+          else
+            echo "lusion theme exists, skip clone"
+          fi
+          echo "=== Lusion 主题源码 ==="
+          ls -la package/luci-theme-lusion/
+          # 设备默认包：Bootstrap/Design -> Lusion
+          sed -i 's/luci-theme-bootstrap luci-theme-design/luci-theme-lusion/g' \
+            target/linux/zte/image/routers.mk target/linux/zte/image/pon-onus.mk
+          grep -q 'luci-theme-lusion' target/linux/zte/image/routers.mk
+          grep -q 'luci-theme-lusion' target/linux/zte/image/pon-onus.mk
+          if grep -qE 'luci-theme-(bootstrap|design)' target/linux/zte/image/routers.mk target/linux/zte/image/pon-onus.mk; then
+            echo "ERROR: routers.mk/pon-onus.mk 仍包含 bootstrap/design"; exit 1
+          fi
+          # luci 元包会通过 luci-light 强制拉入 bootstrap，改用 Lusion
+          sed -i 's/+luci-theme-bootstrap \\/+luci-theme-lusion \\/' feeds/luci/collections/luci-light/Makefile
+          grep -q '+luci-theme-lusion' feeds/luci/collections/luci-light/Makefile
+          # 首次启动默认 Lusion；旧 design/bootstrap 自动迁移；清理旧的 design-v1 标记
+          cat > target/linux/zte/zx279133/base-files/etc/uci-defaults/99-zx279133-theme <<'EOF'
+          #!/bin/sh
+          # Fresh installs use Lusion. Remove the obsolete board-default marker left by
+          # the old Bootstrap/Design migration and keep any other user-chosen theme.
+
+          marker="$(uci -q get luci.main.zx279133_theme)"
+          current="$(uci -q get luci.main.mediaurlbase)"
+          changed=0
+
+          if uci -q get luci.themes.Lusion >/dev/null; then
+            if [ -z "$current" ] || [ "$current" = /luci-static/bootstrap ] || [ "$current" = /luci-static/design ]; then
+              uci -q set luci.main.mediaurlbase=/luci-static/lusion
+              changed=1
+            fi
+          fi
+
+          if [ -n "$marker" ]; then
+            uci -q delete luci.main.zx279133_theme
+            changed=1
+          fi
+
+          [ "$changed" = 1 ] && uci -q commit luci
+          exit 0
+          EOF
+          chmod 755 target/linux/zte/zx279133/base-files/etc/uci-defaults/99-zx279133-theme
+          echo "=== 默认主题 Lusion，旧标记清理脚本已就绪 ==="
+
       - name: 拉取 mwan3 与 luci-app-mwan3（可选）
         if: contains(inputs.plugins, 'mwan3')
         working-directory: zwrt
@@ -265,6 +319,11 @@ jobs:
           echo "CONFIG_PACKAGE_kmod-nf-conntrack-netlink=y" >> .config
           echo "# CONFIG_PACKAGE_dnsmasq is not set" >> .config
           
+          # === 默认主题：自研 Lusion（不再安装 Bootstrap / Design）===
+          echo "CONFIG_PACKAGE_luci-theme-lusion=y" >> .config
+          echo "# CONFIG_PACKAGE_luci-theme-bootstrap is not set" >> .config
+          echo "# CONFIG_PACKAGE_luci-theme-design is not set" >> .config
+
           # === 加入 Vantage 主题、仪表盘及流量统计 ===
           echo "CONFIG_PACKAGE_luci-theme-vantage=y" >> .config
           echo "CONFIG_PACKAGE_luci-app-vantage=y" >> .config
@@ -437,6 +496,12 @@ jobs:
           chmod 755 files/etc/uci-defaults/99-rs-hybrid
           echo "RS 数据面默认：hybrid"
           make defconfig
+
+          # 主题校验：Lusion 必须生效，Bootstrap / Design 不得被依赖拉回
+          grep -q '^CONFIG_PACKAGE_luci-theme-lusion=y$' .config || { echo "::error::luci-theme-lusion 未进入 .config"; exit 1; }
+          if grep -qE '^CONFIG_PACKAGE_luci-theme-(bootstrap|design)=y$' .config; then
+            echo "::error::Bootstrap/Design 仍被选入 .config"; exit 1
+          fi
 
           for pkg in kmod-nft-socket kmod-nft-tproxy; do
             grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config \

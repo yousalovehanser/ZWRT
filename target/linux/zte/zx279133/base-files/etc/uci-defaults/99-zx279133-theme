@@ -1,13 +1,22 @@
 #!/bin/sh
-# Fresh installs use Design. Migrate the previous board-default Bootstrap once,
-# while preserving another theme selected by the user across upgrades.
+# Fresh installs use Lusion. Remove the obsolete board-default marker left by
+# the old Bootstrap/Design migration and keep any other user-chosen theme.
+
 marker="$(uci -q get luci.main.zx279133_theme)"
-[ "$marker" = design-v1 ] && exit 0
-uci -q get luci.themes.Design >/dev/null || exit 0
 current="$(uci -q get luci.main.mediaurlbase)"
-if [ -z "$marker" ] || { [ "$marker" = 1 ] && [ "$current" = /luci-static/bootstrap ]; }; then
-	uci -q set luci.main.mediaurlbase=/luci-static/design
+changed=0
+
+if uci -q get luci.themes.Lusion >/dev/null; then
+	if [ -z "$current" ] || [ "$current" = /luci-static/bootstrap ] || [ "$current" = /luci-static/design ]; then
+		uci -q set luci.main.mediaurlbase=/luci-static/lusion
+		changed=1
+	fi
 fi
-uci -q set luci.main.zx279133_theme=design-v1
-uci -q commit luci
+
+if [ -n "$marker" ]; then
+	uci -q delete luci.main.zx279133_theme
+	changed=1
+fi
+
+[ "$changed" = 1 ] && uci -q commit luci
 exit 0
