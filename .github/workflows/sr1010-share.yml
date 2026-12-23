@@ -1,0 +1,208 @@
+name: SR1010 分享版固件（上游 next + Prism RS / Lusion / 中文 CCA / BBR）
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  UPSTREAM_REPO: https://github.com/fxfall/ZWRT.git
+  UPSTREAM_SHA: a73ee058fc781bc52e2872eb00ca7b637c405c75
+  PAYLOAD_URL: https://github.com/yousalovehanser/ZWRT/releases/download/sr1010-share-payload-20261223/sr1010-share-payload-20261223.tar.gz
+  PAYLOAD_SHA256: e90e6f1ab4d4a0450f10187bb10c54e0ff3838fcdc5b45f7238dcc5d68fe2830
+  TZ: Asia/Shanghai
+  FORCE_UNSAFE_CONFIGURE: "1"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: 释放磁盘空间
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /usr/share/swift /opt/ghc || true
+          sudo docker image prune --all --force || true
+          sudo apt-get clean
+          df -h /
+
+      - name: 安装编译依赖
+        run: |
+          sudo apt-get update
+          PKGS="autoconf automake autopoint bash bison build-essential bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk gettext git gperf haveged help2man intltool libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano ninja-build p7zip-full patch pkgconf python3 python3-pip python3-ply python3-setuptools python3-docutils python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd"
+          for p in $PKGS; do
+            sudo apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 || echo "跳过不可用依赖: $p"
+          done
+          gcc --version | head -1
+
+      - name: 拉取上游 next 指定提交
+        run: |
+          set -euo pipefail
+          git init zwrt
+          cd zwrt
+          git remote add origin "$UPSTREAM_REPO"
+          if ! git fetch --depth 1 origin "$UPSTREAM_SHA"; then
+            git fetch --depth 1 origin next
+          fi
+          git checkout "$UPSTREAM_SHA" 2>/dev/null || git checkout FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$UPSTREAM_SHA"
+          echo "上游提交：$(git log -1 --format='%h %ci %s')"
+          echo "BUILD_DATE=$(TZ=Asia/Shanghai date +%Y%m%d-%H%M)" >> "$GITHUB_ENV"
+
+      - name: 下载并解包 Prism RS 整合包与 Lusion 主题
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --max-time 300 -o /tmp/payload.tgz "$PAYLOAD_URL"
+          echo "$PAYLOAD_SHA256  /tmp/payload.tgz" | sha256sum -c -
+          tar -C zwrt/package -xzf /tmp/payload.tgz
+          test -f zwrt/package/pig/Makefile
+          test -f zwrt/package/luci-theme-lusion/Makefile
+          ls -la zwrt/package/pig zwrt/package/luci-theme-lusion | head -30
+
+      - name: 更新并安装 feeds
+        working-directory: zwrt
+        run: |
+          set -euo pipefail
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: 应用防火墙“TCP拥塞控制算法”中文补丁
+        working-directory: zwrt
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path('feeds/luci/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/zones.js')
+          s = p.read_text()
+          pat = re.compile(r"o = s\.option\(form\.ListValue, 'tcpcca', _\('TCP Congestion Control Algorithm'\),\s*\n\s*_\('Applies to TCP connections initiated by the router \(such as local proxy clients or NAS\)\.'\)\);")
+          new = "o = s.option(form.ListValue, 'tcpcca', _('TCP拥塞控制算法'));"
+          s2, n = pat.subn(new, s, count=1)
+          assert n == 1, f'patch anchor not found (n={n})'
+          p.write_text(s2)
+          print('patched zones.js OK')
+          PY
+          grep -n "tcpcca" feeds/luci/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/zones.js | head -5
+
+      - name: 生成 SR1010 分享版配置
+        working-directory: zwrt
+        run: |
+          set -euo pipefail
+          make defconfig || true
+          cat > .config <<'EOF'
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_zte_zxslc-sr1010=y
+          CONFIG_DEVEL=y
+          CONFIG_CCACHE=y
+          CONFIG_PACKAGE_pig=y
+          CONFIG_PACKAGE_luci-theme-lusion=y
+          CONFIG_PACKAGE_kmod-tcp-bbr=y
+          CONFIG_PACKAGE_luci-app-firewall=y
+          CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y
+          EOF
+          make defconfig
+          echo "== 机型 =="
+          grep -E '^CONFIG_TARGET_PROFILE|^CONFIG_TARGET_zte_zx279133_DEVICE_[A-Za-z0-9_-]+=y' .config
+          echo "== 关键包 =="
+          grep -E '^CONFIG_PACKAGE_(pig|luci-theme-lusion|kmod-tcp-bbr|luci-app-firewall|luci-i18n-firewall-zh-cn|luci-app-zte-npu-v|luci-app-npu)=' .config || true
+          grep -q '^CONFIG_TARGET_zte_zx279133_DEVICE_zte_zxslc-sr1010=y$' .config || { echo "::error::SR1010 设备符号未生效"; exit 1; }
+          for p in pig luci-theme-lusion kmod-tcp-bbr luci-i18n-firewall-zh-cn; do
+            grep -q "^CONFIG_PACKAGE_${p}=y$" .config || { echo "::error::包未生效: ${p}"; exit 1; }
+          done
+          if grep -qE '^CONFIG_PACKAGE_luci-app-(zte-npu-v|npu)=y$' .config; then
+            echo "::error::不应包含 luci-app-zte-npu-v / luci-app-npu"; exit 1
+          fi
+          echo "配置 OK"
+
+      - name: 预下载源码包
+        working-directory: zwrt
+        run: |
+          set -o pipefail
+          make -j"$(nproc)" download 2>&1 | tee download.log || make -j1 download 2>&1 | tee -a download.log
+
+      - name: 编译固件
+        working-directory: zwrt
+        run: |
+          set -o pipefail
+          make -j"$(nproc)" 2>&1 | tee build.log
+
+      - name: 校验产物与脱敏
+        working-directory: zwrt
+        run: |
+          set -euo pipefail
+          D=bin/targets/zte/zx279133
+          ls -la "$D"
+          M="$(ls "$D"/*.manifest | head -1)"
+          echo "manifest=$M"
+          for p in pig luci-theme-lusion kmod-tcp-bbr luci-i18n-firewall-zh-cn; do
+            grep -qE "^${p} - " "$M" || { echo "::error::manifest 缺少 ${p}"; exit 1; }
+          done
+          if grep -qE '^(luci-app-zte-npu-v|luci-app-npu) - ' "$M"; then
+            echo "::error::manifest 出现不应存在的 NPU 插件包"; exit 1
+          fi
+          ROOT="$(ls -d build_dir/target-*/root-* | head -1)"
+          echo "rootfs=$ROOT"
+          test -f "$ROOT/etc/prism-rs/core/concord"
+          test -f "$ROOT/etc/prism-rs/geodata/GeoSite.dat"
+          test -f "$ROOT/etc/prism-rs/ui/index.html"
+          grep -q 'dns_enhanced_mode' "$ROOT/usr/libexec/prism-rs/prism-rs-ctl"
+          grep -q 'DNS 解析模式' "$ROOT/www/luci-static/resources/view/prism_rs/service.js"
+          grep -q '上传测速结果' "$ROOT/www/luci-static/resources/view/prism_rs/optimize.js"
+          grep -q 'TCP拥塞控制算法' "$ROOT/www/luci-static/resources/view/firewall/zones.js"
+          test -d "$ROOT/www/luci-static/lusion"
+          test -f "$ROOT/etc/uci-defaults/85_luci-theme-lusion"
+          find "$ROOT/lib/modules" -name 'tcp_bbr.ko*' | grep -q . || { echo "::error::tcp_bbr.ko 未进 rootfs"; exit 1; }
+          if grep -rIlE '192\.168\.2\.(11|119|120|139|147|154|222)\b|zxczxc3000|pqjc\.tsv' "$ROOT/etc" "$ROOT/www" "$ROOT/usr" "$ROOT/root" 2>/dev/null | head -5 | grep -q .; then
+            echo "::error::rootfs 发现个人地址/密码/运行态串"; exit 1
+          fi
+          (cd "$D" && sha256sum -c sha256sums --ignore-missing)
+          echo "校验 OK"
+
+      - name: 整理固件产物
+        working-directory: zwrt
+        run: |
+          set -euo pipefail
+          OUT="$GITHUB_WORKSPACE/firmware"
+          D=bin/targets/zte/zx279133
+          mkdir -p "$OUT"
+          cp -v "$D"/*sysupgrade* "$OUT/"
+          cp -v "$D"/*initramfs* "$OUT/" 2>/dev/null || true
+          cp -v "$D"/sha256sums* "$OUT/"
+          cp -v "$D"/*.manifest "$OUT/" 2>/dev/null || true
+          cp -v .config "$OUT/config-sr1010-share.txt"
+          cd "$OUT"
+          for f in *sysupgrade*.bin; do
+            [ -f "$f" ] || continue
+            mv -v "$f" "zwrt-zte-zx279133-zte_zxslc-sr1010-squashfs-sysupgrade_share_${BUILD_DATE}.bin"
+          done
+          sha256sum * > SHA256SUMS-share.txt
+          cat SHA256SUMS-share.txt
+
+      - name: 上传到 Actions Artifacts
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zwrt-sr1010-share-${{ env.BUILD_DATE }}
+          path: firmware/*
+          retention-days: 30
+
+      - name: 发布到 Release
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: sr1010-share-${{ env.BUILD_DATE }}-${{ github.run_id }}
+          name: ZWRT SR1010 分享版 | ${{ env.BUILD_DATE }}
+          body: |
+            ZWRT SR1010 分享版固件（云端编译）
+            上游：fxfall/ZWRT next a73ee058
+            插件/补丁：Prism RS 整合包 WZFX 脱敏版（含 concord 核心、面板、地理库、上传测速、DNS 解析模式开关）、中文“TCP拥塞控制算法”、luci-theme-lusion、kmod-tcp-bbr
+            不含 luci-app-zte-npu-v
+            编译时间：${{ env.BUILD_DATE }}（Asia/Shanghai）
+          files: |
+            firmware/*sysupgrade*
+            firmware/sha256sums*
+            firmware/*.manifest
+            firmware/SHA256SUMS-share.txt
+            firmware/config-sr1010-share.txt
+          prerelease: false
